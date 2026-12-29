@@ -72,6 +72,41 @@ def enc_fmla_4s(rd: int, rn: int, rm: int) -> int:
     return 0x4E20CC00 | (rm << 16) | (rn << 5) | rd
 
 
+def enc_fmov_imm_s(rd: int, imm8: int) -> int:
+    return 0x1E201000 | ((imm8 & 0xFF) << 13) | rd
+
+
+def enc_fmadd_s(rd: int, rn: int, rm: int, ra: int) -> int:
+    return 0x1F000000 | (rm << 16) | (ra << 10) | (rn << 5) | rd
+
+
+def enc_fcmp_s(rn: int, rm: int) -> int:
+    return 0x1E202000 | (rm << 16) | (rn << 5)
+
+
+def enc_fcsel_s(rd: int, rn: int, rm: int, cond: int) -> int:
+    return 0x1E200C00 | (rm << 16) | (cond << 12) | (rn << 5) | rd
+
+
+def enc_stur_s(rt: int, rn: int, imm9: int) -> int:
+    return 0xBC000000 | ((imm9 & 0x1FF) << 12) | (rn << 5) | rt
+
+
+def enc_ldur_s(rt: int, rn: int, imm9: int) -> int:
+    return 0xBC400000 | ((imm9 & 0x1FF) << 12) | (rn << 5) | rt
+
+
+def enc_zip1_4s(rd: int, rn: int, rm: int) -> int:
+    return 0x4E803800 | (rm << 16) | (rn << 5) | rd
+
+
+def enc_fmul_elem_4s(rd: int, rn: int, rm: int, idx: int) -> int:
+    h = (idx >> 1) & 1
+    l = idx & 1
+    m = (rm >> 4) & 1
+    return 0x4F809000 | (l << 21) | (m << 20) | ((rm & 0xF) << 16) | (h << 11) | (rn << 5) | rd
+
+
 def build_test_funcs():
     # fn1: factorial(x0) -> x0 (returns x0! for x0 >= 1)
     # 0: movz x1, #1
@@ -110,17 +145,39 @@ def build_test_funcs():
         enc_ret(),
     ]
 
+    # fn4: fp_mem -> s0=2.0 (imm8=0x00), s1=1.5 (imm8=0x78), s2=s0 + s0*s1 = 5.0,
+    # fcmp s2, s0 -> GT, fcsel s0 = s2 (5.0), stur/ldur roundtrip into s3
+    fp_mem_insns = [
+        enc_fmov_imm_s(0, 0x00),         # 2.0f (a=0, b=0 -> not_b=1 -> exp=4-3=1 -> 1.0*2^1 = 2.0)
+        enc_fmov_imm_s(1, 0x78),         # 1.5f (a=0, b=1 -> not_b=0, cd=3 -> exp=3-3=0, efgh=8 -> 1.5)
+        enc_fmadd_s(2, 0, 1, 0),         # 2.0 + 2.0 * 1.5 = 5.0
+        enc_fcmp_s(2, 0),                # 5.0 > 2.0 -> GT
+        enc_fcsel_s(0, 2, 1, 0xC),       # cond GT -> picks s2 (5.0)
+        enc_stur_s(0, 31, -4),
+        enc_ldur_s(3, 31, -4),
+        enc_ret(),
+    ]
+
+    # fn5: simd_zip_elem -> v4 = zip1.4s(v0, v1), v5 = fmul.4s(v4, v2.s[1])
+    simd_ext_insns = [
+        enc_zip1_4s(4, 0, 1),
+        enc_fmul_elem_4s(5, 4, 2, 1),
+        enc_ret(),
+    ]
+
     return [
         ("va64_test_fact", 0x0000000100001000, struct.pack(f"<{len(fact_insns)}I", *fact_insns)),
         ("va64_test_stack", 0x0000000100002000, struct.pack(f"<{len(stack_insns)}I", *stack_insns)),
         ("va64_test_neon", 0x0000000100003000, struct.pack(f"<{len(neon_insns)}I", *neon_insns)),
+        ("va64_test_fp_mem", 0x0000000100004000, struct.pack(f"<{len(fp_mem_insns)}I", *fp_mem_insns)),
+        ("va64_test_simd_ext", 0x0000000100005000, struct.pack(f"<{len(simd_ext_insns)}I", *simd_ext_insns)),
     ]
 
 
 def main() -> int:
     funcs = build_test_funcs()
     c_src, stats = va64_lift.emit_translation_unit(funcs, "test_shard")
-    assert stats["functions"] == 3
+    assert stats["functions"] == 5
     assert stats["supported_insns"] == stats["total_insns"], f"Unsupported insn in {stats}"
 
     harness = r'''
@@ -133,6 +190,8 @@ def main() -> int:
 extern void va64_test_fact(Va64CpuCtx *ctx);
 extern void va64_test_stack(Va64CpuCtx *ctx);
 extern void va64_test_neon(Va64CpuCtx *ctx);
+extern void va64_test_fp_mem(Va64CpuCtx *ctx);
+extern void va64_test_simd_ext(Va64CpuCtx *ctx);
 extern const Va64FnEntry test_shard_dispatch[];
 extern const uint32_t test_shard_dispatch_count;
 
@@ -186,8 +245,28 @@ int main(void) {
         }
     }
 
-    if (test_shard_dispatch_count != 3u) return 5;
-    printf("[PASS] test_va64_lift (lifted AArch64 fact/stack/NEON compiled & executed accurately)\n");
+    /* 4. Scalar FP (FMOV imm + FMADD + FCMP + FCSEL + STUR/LDUR) -> s3 == 5.0f */
+    va64_test_fp_mem(&ctx);
+    if (fabsf(ctx.v[3].f32[0] - 5.0f) > 1e-5f) {
+        fprintf(stderr, "fp_mem mismatch: got %f\n", ctx.v[3].f32[0]);
+        return 6;
+    }
+
+    /* 5. NEON ZIP1.4S + indexed FMUL.4S: v0=[1,2,3,4], v1=[10,20,30,40], v2.s[1]=3.0 -> [3,30,6,60] */
+    ctx.v[0].f32[0] = 1.0f; ctx.v[0].f32[1] = 2.0f; ctx.v[0].f32[2] = 3.0f; ctx.v[0].f32[3] = 4.0f;
+    ctx.v[1].f32[0] = 10.0f; ctx.v[1].f32[1] = 20.0f; ctx.v[1].f32[2] = 30.0f; ctx.v[1].f32[3] = 40.0f;
+    ctx.v[2].f32[0] = 99.0f; ctx.v[2].f32[1] = 3.0f; ctx.v[2].f32[2] = 99.0f; ctx.v[2].f32[3] = 99.0f;
+    va64_test_simd_ext(&ctx);
+    float exp_zip[4] = { 3.0f, 30.0f, 6.0f, 60.0f };
+    for (int i = 0; i < 4; ++i) {
+        if (fabsf(ctx.v[5].f32[i] - exp_zip[i]) > 1e-5f) {
+            fprintf(stderr, "simd_ext[%d] mismatch: %f\n", i, ctx.v[5].f32[i]);
+            return 7;
+        }
+    }
+
+    if (test_shard_dispatch_count != 5u) return 5;
+    printf("[PASS] test_va64_lift (lifted AArch64 fact/stack/NEON/FP-mem/ZIP1-elem executed accurately)\n");
     return 0;
 }
 '''

@@ -159,6 +159,33 @@ static inline uint64_t va64_rbit64(uint64_t v) {
     return va64_rev64(v);
 }
 
+static inline uint64_t va64_rev16_64(uint64_t v) {
+    return ((v & 0x00FF00FF00FF00FFull) << 8) | ((v & 0xFF00FF00FF00FF00ull) >> 8);
+}
+
+static inline uint64_t va64_rev32_64(uint64_t v) {
+    uint64_t lo = (uint32_t)v;
+    uint64_t hi = v >> 32;
+    lo = ((lo & 0x000000FFu) << 24) | ((lo & 0x0000FF00u) << 8) |
+         ((lo & 0x00FF0000u) >> 8)  | ((lo & 0xFF000000u) >> 24);
+    hi = ((hi & 0x000000FFu) << 24) | ((hi & 0x0000FF00u) << 8) |
+         ((hi & 0x00FF0000u) >> 8)  | ((hi & 0xFF000000u) >> 24);
+    return (hi << 32) | lo;
+}
+
+/** AArch64 `FCMP` / `FCMPE` exact NZCV flag generation (NaN -> C|V, EQ -> Z|C, LT -> N, GT -> C). */
+static inline uint32_t va64_fcmp_f32(float a, float b) {
+    if (a != a || b != b) return VA64_FLAG_C | VA64_FLAG_V;
+    if (a == b) return VA64_FLAG_Z | VA64_FLAG_C;
+    return (a < b) ? VA64_FLAG_N : VA64_FLAG_C;
+}
+
+static inline uint32_t va64_fcmp_f64(double a, double b) {
+    if (a != a || b != b) return VA64_FLAG_C | VA64_FLAG_V;
+    if (a == b) return VA64_FLAG_Z | VA64_FLAG_C;
+    return (a < b) ? VA64_FLAG_N : VA64_FLAG_C;
+}
+
 /** ARMv8.1 LSE atomic helpers mapped to GCC builtins (Cortex-A9 ldrexd/strexd). */
 static inline uint64_t va64_atomic_cas64(uint64_t *addr, uint64_t expected, uint64_t desired) {
     uint64_t prev = expected;
