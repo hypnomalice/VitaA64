@@ -37,7 +37,7 @@ static Va64Result default_load_shard(Va64ShardDesc *shard, void *user) {
 
 static void default_unload_shard(Va64ShardDesc *shard, void *user) {
     (void)user;
-    if (!shard || !shard->loaded) return;
+    if (!shard) return;
 #ifndef VITAA64_HOST_ONLY
     if (shard->module_uid >= 0) {
         int status = 0;

@@ -118,6 +118,21 @@ int main(void) {
     ctx.exc_pending = 0u;
 
     va64_prx_shutdown(&mgr);
+
+    /* Regression: default_unload_shard must still reset module_uid (and call StopUnloadModule
+     * on Vita) when try_unload_victim_locked clears victim->loaded before invoking unload_shard. */
+    Va64PrxManager def_mgr;
+    va64_prx_init(&def_mgr, 1u, NULL);
+    VA64_CHECK(va64_prx_register_shard(&def_mgr, 0u, 0x100000ull, 0x200000ull, "s0.suprx", false) == VA64_OK);
+    VA64_CHECK(va64_prx_register_shard(&def_mgr, 1u, 0x200000ull, 0x300000ull, "s1.suprx", false) == VA64_OK);
+    (void)va64_dispatch_resolve(&def_mgr, 0x100000ull);
+    VA64_CHECK(def_mgr.shards[0].loaded && def_mgr.shards[0].module_uid == 1);
+    (void)va64_dispatch_resolve(&def_mgr, 0x200000ull);
+    VA64_CHECK(!def_mgr.shards[0].loaded && def_mgr.shards[0].module_uid == -1);
+    VA64_CHECK(def_mgr.shards[1].loaded && def_mgr.shards[1].module_uid == 2);
+    va64_prx_shutdown(&def_mgr);
+    VA64_CHECK(def_mgr.shards[1].module_uid == 0); /* cleared by shutdown memset */
+
     printf("[PASS] test_va64_prx (demand-paged PRX shards, active-call unwind safety, PC IC, thunks)\n");
     return 0;
 }
