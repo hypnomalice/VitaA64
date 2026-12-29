@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: MIT */
+#include "vitaa64/vitaa64.h"
+#include "va64_test.h"
+#include <string.h>
+
+static void fn_shard0(Va64CpuCtx *ctx) { ctx->x[0] += 10u; }
+static void fn_shard1(Va64CpuCtx *ctx) { ctx->x[0] += 20u; }
+static void fn_shard2(Va64CpuCtx *ctx) { ctx->x[0] += 30u; }
+
+static const Va64FnEntry kTab0[] = { { 0x100000ull, fn_shard0 } };
+static const Va64FnEntry kTab1[] = { { 0x200000ull, fn_shard1 } };
+static const Va64FnEntry kTab2[] = { { 0x300000ull, fn_shard2 } };
+
+static Va64Result mock_load(Va64ShardDesc *s, void *user) {
+    (void)user;
+    if (s->shard_id == 0u) { s->fn_table = kTab0; s->fn_count = 1u; }
+    else if (s->shard_id == 1u) { s->fn_table = kTab1; s->fn_count = 1u; }
+    else if (s->shard_id == 2u) { s->fn_table = kTab2; s->fn_count = 1u; }
+    s->loaded = true;
+    return VA64_OK;
+}
+
+static void mock_unload(Va64ShardDesc *s, void *user) {
+    (void)user;
+    s->fn_table = NULL;
+    s->fn_count = 0u;
+    s->loaded   = false;
+}
+
+int main(void) {
+    Va64PrxHooks hooks = { mock_load, mock_unload, NULL };
+    Va64PrxManager mgr;
+    /* Cap at 2 resident shards so loading shard 2 MUST LRU-evict shard 1 (shard 0 is pinned!) */
+    va64_prx_init(&mgr, 2u, &hooks);
+    VA64_CHECK(va64_prx_register_shard(&mgr, 0u, 0x100000ull, 0x200000ull, "shard0.suprx", true)  == VA64_OK);
+    VA64_CHECK(va64_prx_register_shard(&mgr, 1u, 0x200000ull, 0x300000ull, "shard1.suprx", false) == VA64_OK);
+    VA64_CHECK(va64_prx_register_shard(&mgr, 2u, 0x300000ull, 0x400000ull, "shard2.suprx", false) == VA64_OK);
+
+    Va64CpuCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.prx = &mgr;
+
+    VA64_CHECK(va64_dispatch_call(&ctx, 0x100000ull) == VA64_OK && ctx.x[0] == 10u);
+    VA64_CHECK(va64_dispatch_call(&ctx, 0x200000ull) == VA64_OK && ctx.x[0] == 30u);
+    VA64_CHECK(mgr.stats.loaded_shards == 2u && mgr.stats.shard_evictions == 0u);
+
+    /* Calling shard 2 must evict unpinned shard 1, keeping pinned shard 0 resident */
+    VA64_CHECK(va64_dispatch_call(&ctx, 0x300000ull) == VA64_OK && ctx.x[0] == 60u);
+    VA64_CHECK(mgr.stats.loaded_shards == 2u && mgr.stats.shard_evictions == 1u);
+    VA64_CHECK(mgr.shards[0].loaded && !mgr.shards[1].loaded && mgr.shards[2].loaded);
+
+    va64_prx_shutdown(&mgr);
+    printf("[PASS] test_va64_prx (demand-paged PRX shards, pinned core shard, LRU eviction)\n");
+    return 0;
+}

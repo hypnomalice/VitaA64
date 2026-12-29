@@ -1,0 +1,21 @@
+pkgname=vitaa64
+pkgver=1.0.0
+pkgrel=1
+url="https://github.com/hypnomalice/VitaA64"
+source=("https://github.com/hypnomalice/VitaA64/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+depends=()
+
+build() {
+  cd "VitaA64-${pkgver}"
+  cmake -S . -B build \
+    -DCMAKE_TOOLCHAIN_FILE="${VITASDK}/share/vita.toolchain.cmake" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="${VITASDK}/arm-vita-eabi"
+  cmake --build build -j"$(nproc)"
+}
+
+package() {
+  cd "VitaA64-${pkgver}"
+  DESTDIR="${pkgdir}" cmake --install build
+}

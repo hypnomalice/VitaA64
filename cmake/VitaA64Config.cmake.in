@@ -1,0 +1,5 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/VitaA64Targets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/VitaA64_Shards.cmake")
+check_required_components(VitaA64)

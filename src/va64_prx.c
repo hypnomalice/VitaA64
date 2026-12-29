@@ -1,0 +1,87 @@
+/* SPDX-License-Identifier: MIT */
+#include "vitaa64/vitaa64_prx.h"
+#include <string.h>
+
+#ifndef VITAA64_HOST_ONLY
+#include <psp2/kernel/modulemgr.h>
+#endif
+
+static Va64Result default_load_shard(Va64ShardDesc *shard, void *user) {
+    (void)user;
+    if (!shard) return VA64_ERR_INVALID_ARG;
+#ifndef VITAA64_HOST_ONLY
+    if (!shard->module_path) return VA64_ERR_INVALID_ARG;
+    SceUID mod = sceKernelLoadStartModule(shard->module_path, 0, NULL, 0, NULL, NULL);
+    if (mod < 0) return VA64_ERR_PRX_LOAD;
+    shard->module_uid = (int32_t)mod;
+    shard->loaded = true;
+    return VA64_OK;
+#else
+    shard->module_uid = (int32_t)(shard->shard_id + 1u);
+    shard->loaded = true;
+    return VA64_OK;
+#endif
+}
+
+static void default_unload_shard(Va64ShardDesc *shard, void *user) {
+    (void)user;
+    if (!shard || !shard->loaded) return;
+#ifndef VITAA64_HOST_ONLY
+    if (shard->module_uid >= 0) {
+        int status = 0;
+        sceKernelStopUnloadModule(shard->module_uid, 0, NULL, 0, NULL, &status);
+    }
+#endif
+    shard->module_uid = -1;
+    shard->loaded = false;
+}
+
+void va64_prx_init(Va64PrxManager *mgr, uint32_t max_loaded_shards, const Va64PrxHooks *hooks) {
+    if (!mgr) return;
+    memset(mgr, 0, sizeof(*mgr));
+    mgr->max_loaded_shards = max_loaded_shards ? max_loaded_shards : VA64_DEFAULT_MAX_LOADED_SHARDS;
+    if (hooks) {
+        mgr->hooks = *hooks;
+    }
+    if (!mgr->hooks.load_shard)   mgr->hooks.load_shard   = default_load_shard;
+    if (!mgr->hooks.unload_shard) mgr->hooks.unload_shard = default_unload_shard;
+}
+
+void va64_prx_shutdown(Va64PrxManager *mgr) {
+    if (!mgr) return;
+    for (uint32_t i = 0; i < mgr->shard_count; ++i) {
+        if (mgr->shards[i].loaded) {
+            mgr->hooks.unload_shard(&mgr->shards[i], mgr->hooks.user);
+        }
+    }
+    memset(mgr, 0, sizeof(*mgr));
+}
+
+Va64Result va64_prx_register_shard(Va64PrxManager *mgr, uint32_t shard_id,
+                                   uint64_t va_start, uint64_t va_end,
+                                   const char *module_path, bool pinned) {
+    if (!mgr || va_end <= va_start) return VA64_ERR_INVALID_ARG;
+    if (mgr->shard_count >= VA64_MAX_SHARDS) return VA64_ERR_FULL;
+    Va64ShardDesc *s = &mgr->shards[mgr->shard_count++];
+    memset(s, 0, sizeof(*s));
+    s->shard_id    = shard_id;
+    s->va_start    = va_start;
+    s->va_end      = va_end;
+    s->module_path = module_path;
+    s->pinned      = pinned;
+    s->module_uid  = -1;
+    return VA64_OK;
+}
+
+Va64Result va64_prx_bind_table(Va64PrxManager *mgr, uint32_t shard_id,
+                               const Va64FnEntry *entries, uint32_t count) {
+    if (!mgr) return VA64_ERR_INVALID_ARG;
+    for (uint32_t i = 0; i < mgr->shard_count; ++i) {
+        if (mgr->shards[i].shard_id == shard_id) {
+            mgr->shards[i].fn_table = entries;
+            mgr->shards[i].fn_count = count;
+            return VA64_OK;
+        }
+    }
+    return VA64_ERR_NOT_FOUND;
+}
