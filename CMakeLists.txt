@@ -20,6 +20,7 @@ set(VITAA64_SOURCES
     src/va64_mem.c
     src/va64_prx.c
     src/va64_dispatch.c
+    src/va64_thunks.c
 )
 
 add_library(VitaA64 STATIC ${VITAA64_SOURCES})
@@ -105,7 +106,7 @@ install(PROGRAMS
 
 if(VITAA64_HOST_ONLY AND VITAA64_BUILD_TESTS)
     enable_testing()
-    foreach(t test_va64_cpu test_va64_simd test_va64_arena test_va64_prx)
+    foreach(t test_va64_cpu test_va64_simd test_va64_arena test_va64_prx test_va64_thunks)
         add_executable(${t} tests/${t}.c)
         target_link_libraries(${t} PRIVATE VitaA64)
         target_compile_options(${t} PRIVATE -Wall -Wextra -Wno-unused-parameter)

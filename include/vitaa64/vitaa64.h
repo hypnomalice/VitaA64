@@ -8,5 +8,6 @@
 #include "vitaa64_arena.h"
 #include "vitaa64_mem.h"
 #include "vitaa64_prx.h"
+#include "va64_thunks.h"
 
 #endif /* VITAA64_H */

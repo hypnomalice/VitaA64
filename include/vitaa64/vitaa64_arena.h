@@ -97,7 +97,8 @@ static inline void *va64_ctx_translate_span_fast(Va64CpuCtx *ctx, uint64_t guest
         /* 3. Per-thread 4 KiB TLB fast path (only when access stays within one 4 KiB page) */
         uint32_t page_off = (uint32_t)guest_va & (VA64_TLB_PAGE_SIZE - 1u);
         uint64_t page = guest_va >> VA64_TLB_PAGE_SHIFT;
-        if (__builtin_expect(page_off <= (VA64_TLB_PAGE_SIZE - nbytes) &&
+        if (__builtin_expect(nbytes <= VA64_TLB_PAGE_SIZE &&
+                             page_off <= (VA64_TLB_PAGE_SIZE - nbytes) &&
                              (uint32_t)(page >> 32) == 0u, 1)) {
             Va64TlbEntry *e = &ctx->tlb[(uint32_t)page & (VA64_TLB_ENTRIES - 1u)];
             if (__builtin_expect(e->guest_page == (uint32_t)page && e->host_page != NULL, 1)) {

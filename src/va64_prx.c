@@ -2,6 +2,14 @@
 #include "vitaa64/vitaa64_prx.h"
 #include <string.h>
 
+typedef void (*Va64PrxShutdownHookFn)(Va64PrxManager *mgr);
+static Va64PrxShutdownHookFn g_va64_prx_shutdown_hook = NULL;
+
+void va64_prx_set_shutdown_hook(Va64PrxShutdownHookFn fn);
+void va64_prx_set_shutdown_hook(Va64PrxShutdownHookFn fn) {
+    __atomic_store_n(&g_va64_prx_shutdown_hook, fn, __ATOMIC_RELEASE);
+}
+
 #ifndef VITAA64_HOST_ONLY
 #include <psp2/kernel/modulemgr.h>
 #endif
@@ -76,6 +84,8 @@ void va64_prx_shutdown(Va64PrxManager *mgr) {
         mgr->lock_init = false;
     }
 #endif
+    Va64PrxShutdownHookFn hook = __atomic_load_n(&g_va64_prx_shutdown_hook, __ATOMIC_ACQUIRE);
+    if (hook) hook(mgr);
     memset(mgr, 0, sizeof(*mgr));
 }
 
