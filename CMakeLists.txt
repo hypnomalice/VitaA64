@@ -89,7 +89,9 @@ install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/vitaa64.pc"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig
 )
-install(PROGRAMS tools/va64_shard_plan.py
+install(PROGRAMS
+    tools/va64_shard_plan.py
+    tools/va64_lift.py
     DESTINATION ${CMAKE_INSTALL_DATADIR}/vitaa64/tools
 )
 

@@ -17,6 +17,37 @@
 extern "C" {
 #endif
 
+/** AArch64 `FADD / FSUB / FMUL Vd.4S, Vn.4S, Vm.4S` (ARMv7 NEON). */
+static inline Va64Vec128 va64_simd_fadd_f32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vaddq_f32(vld1q_f32(a.f32), vld1q_f32(b.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = a.f32[i] + b.f32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fsub_f32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vsubq_f32(vld1q_f32(a.f32), vld1q_f32(b.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = a.f32[i] - b.f32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fmul_f32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vmulq_f32(vld1q_f32(a.f32), vld1q_f32(b.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = a.f32[i] * b.f32[i];
+#endif
+    return r;
+}
+
 /** AArch64 `FMLA Vd.4S, Vn.4S, Vm.4S`: `acc + a * b` (ARMv7 NEON `vmlaq_f32`). */
 static inline Va64Vec128 va64_simd_fmla_f32(Va64Vec128 acc, Va64Vec128 a, Va64Vec128 b) {
     Va64Vec128 r;
