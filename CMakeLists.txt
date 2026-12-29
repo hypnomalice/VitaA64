@@ -48,7 +48,8 @@ else()
     target_compile_options(VitaA64 PRIVATE
         -Wall -Wextra -Wno-unused-parameter
         -ffunction-sections -fdata-sections
-        -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
+        -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=neon -mfloat-abi=hard
+        -fomit-frame-pointer -fno-math-errno -fno-trapping-math
     )
     target_link_libraries(VitaA64 PUBLIC
         m

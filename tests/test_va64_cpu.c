@@ -21,6 +21,29 @@ int main(void) {
     VA64_CHECK(va64_cond_holds(nzcv, VA64_COND_EQ));
     VA64_CHECK(va64_cond_holds(nzcv, VA64_COND_CS));
 
+    /* Exhaustive edge cases for 32/64-bit ADDS/SUBS flags (including 64-bit Z-flag hi==0, lo!=0) */
+    r = va64_adds64(0ull, 1ull, &nzcv);
+    VA64_CHECK(r == 1ull && !(nzcv & VA64_FLAG_Z) && !(nzcv & VA64_FLAG_N) &&
+               !(nzcv & VA64_FLAG_C) && !(nzcv & VA64_FLAG_V));
+    r = va64_subs64(0x8000000000000000ull, 1ull, &nzcv);
+    VA64_CHECK(r == 0x7FFFFFFFFFFFFFFFull && !(nzcv & VA64_FLAG_N) && !(nzcv & VA64_FLAG_Z) &&
+               (nzcv & VA64_FLAG_C) && (nzcv & VA64_FLAG_V));
+    r = va64_subs64(0x7FFFFFFFFFFFFFFFull, ~0ull, &nzcv);
+    VA64_CHECK(r == 0x8000000000000000ull && (nzcv & VA64_FLAG_N) && !(nzcv & VA64_FLAG_Z) &&
+               !(nzcv & VA64_FLAG_C) && (nzcv & VA64_FLAG_V));
+    r = va64_subs64(0ull, 0x8000000000000000ull, &nzcv);
+    VA64_CHECK(r == 0x8000000000000000ull && (nzcv & VA64_FLAG_N) && !(nzcv & VA64_FLAG_C) &&
+               (nzcv & VA64_FLAG_V));
+    r = va64_subs64(0ull, 0x8000000000000001ull, &nzcv);
+    VA64_CHECK(r == 0x7FFFFFFFFFFFFFFFull && !(nzcv & VA64_FLAG_N) && !(nzcv & VA64_FLAG_C) &&
+               !(nzcv & VA64_FLAG_V));
+    r = va64_adds64(0xFFFFFFFFFFFFFFFFull, 1ull, &nzcv);
+    VA64_CHECK(r == 0ull && (nzcv & VA64_FLAG_Z) && (nzcv & VA64_FLAG_C) && !(nzcv & VA64_FLAG_V));
+    uint32_t r32 = va64_adds32(0x7FFFFFFFu, 1u, &nzcv);
+    VA64_CHECK(r32 == 0x80000000u && (nzcv & VA64_FLAG_N) && (nzcv & VA64_FLAG_V) && !(nzcv & VA64_FLAG_C));
+    r32 = va64_subs32(0u, 1u, &nzcv);
+    VA64_CHECK(r32 == 0xFFFFFFFFu && (nzcv & VA64_FLAG_N) && !(nzcv & VA64_FLAG_C) && !(nzcv & VA64_FLAG_V));
+
     /* ADCS / SBCS wraparound edge case: 0 + UINT64_MAX + C(1) == 0 with Z=1, C=1 */
     nzcv = VA64_FLAG_C;
     r = va64_adcs64(0ull, ~0ull, &nzcv);

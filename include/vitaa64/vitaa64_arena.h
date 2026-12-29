@@ -51,6 +51,9 @@ void *va64_ctx_translate_span(Va64CpuCtx *ctx, uint64_t guest_va, size_t nbytes)
 /** Explicitly bind a contiguous guest stack window `[guest_va_lo, guest_va_lo + size)` on ctx. */
 void va64_ctx_set_stack_window(Va64CpuCtx *ctx, uint64_t guest_va_lo, void *host_ptr, uint32_t size);
 
+/** Explicitly bind a primary flat-bias guest window `[guest_va_lo, guest_va_lo + size)` on ctx. */
+void va64_ctx_bind_flat_window(Va64CpuCtx *ctx, uint64_t guest_va_lo, void *host_ptr, size_t size);
+
 /** Fast inline TLB probe on Va64Arena (single-threaded / diagnostic use). */
 static inline void *va64_arena_translate_fast(Va64Arena *arena, uint64_t guest_va) {
     uint64_t page = guest_va >> VA64_TLB_PAGE_SHIFT;
@@ -66,12 +69,13 @@ static inline void *va64_arena_translate_fast(Va64Arena *arena, uint64_t guest_v
     return va64_arena_translate(arena, guest_va);
 }
 
-/** Fast inline per-thread span translation (stack-window -> 4 KiB TLB -> segment lookup).
+/** Fast inline per-thread span translation (stack-window -> flat-bias -> 4 KiB TLB -> segment lookup).
  * Returns NULL if the access is unmapped OR straddles a non-contiguous segment boundary. */
 static inline void *va64_ctx_translate_span_fast(Va64CpuCtx *ctx, uint64_t guest_va, size_t nbytes) {
     Va64Arena *arena = ctx->arena;
     if (__builtin_expect(arena != NULL, 1)) {
-        uint32_t gen = __atomic_load_n(&arena->tlb_gen, __ATOMIC_ACQUIRE);
+        /* Relaxed load avoids DMB ISH on every memory op; acquire fence runs on miss/flush. */
+        uint32_t gen = __atomic_load_n(&arena->tlb_gen, __ATOMIC_RELAXED);
         if (__builtin_expect(ctx->tlb_gen != gen, 0)) {
             return va64_ctx_translate_span(ctx, guest_va, nbytes);
         }
@@ -82,7 +86,15 @@ static inline void *va64_ctx_translate_span_fast(Va64CpuCtx *ctx, uint64_t guest
                 return ctx->stack_host + (size_t)off;
             }
         }
-        /* 2. Per-thread 4 KiB TLB fast path (only when access stays within one 4 KiB page) */
+        /* 2. Flat-bias fast path for primary contiguous guest region (single add on ARMv7) */
+        if (__builtin_expect(ctx->flat_guest_hi > ctx->flat_guest_lo, 1)) {
+            uint64_t f_len = ctx->flat_guest_hi - ctx->flat_guest_lo;
+            uint64_t f_off = guest_va - ctx->flat_guest_lo;
+            if (__builtin_expect(f_len >= nbytes && f_off <= f_len - nbytes, 1)) {
+                return (void *)(ctx->flat_bias + (uintptr_t)guest_va);
+            }
+        }
+        /* 3. Per-thread 4 KiB TLB fast path (only when access stays within one 4 KiB page) */
         uint32_t page_off = (uint32_t)guest_va & (VA64_TLB_PAGE_SIZE - 1u);
         uint64_t page = guest_va >> VA64_TLB_PAGE_SHIFT;
         if (__builtin_expect(page_off <= (VA64_TLB_PAGE_SIZE - nbytes) &&
@@ -98,6 +110,13 @@ static inline void *va64_ctx_translate_span_fast(Va64CpuCtx *ctx, uint64_t guest
         uint64_t off = guest_va - ctx->stack_va_lo;
         if (off <= (uint64_t)ctx->stack_size - nbytes) {
             return ctx->stack_host + (size_t)off;
+        }
+    }
+    if (ctx->flat_guest_hi > ctx->flat_guest_lo) {
+        uint64_t f_len = ctx->flat_guest_hi - ctx->flat_guest_lo;
+        uint64_t f_off = guest_va - ctx->flat_guest_lo;
+        if (f_len >= nbytes && f_off <= f_len - nbytes) {
+            return (void *)(ctx->flat_bias + (uintptr_t)guest_va);
         }
     }
     return NULL;

@@ -134,6 +134,33 @@ void va64_b32(Va64CpuCtx *ctx, uint32_t target_va);
 void va64_b64(Va64CpuCtx *ctx, uint64_t target_va);
 void va64_blr(Va64CpuCtx *ctx, uint64_t target_va, uint64_t ret_va);
 
+/** Optional monomorphic call-site IC slot (emitted by va64_lift.py --inline-cache).
+ * Latches pinned shards and host thunks only (unpinned shards fall back to per-ctx IC). */
+typedef struct {
+    uint64_t     guest_pc;
+    Va64LiftedFn fn;
+    uint32_t     gen;
+} Va64CallSiteIc;
+
+void va64_call_ic_miss(Va64CpuCtx *ctx, Va64CallSiteIc *ic, uint64_t target_va, uint64_t ret_va);
+
+static inline void va64_call_ic(Va64CpuCtx *ctx, Va64CallSiteIc *ic,
+                                uint64_t target_va, uint64_t ret_va) {
+    if (__builtin_expect(ctx->exc_pending != 0u, 0)) return;
+    Va64PrxManager *mgr = ctx->prx;
+    if (__builtin_expect(mgr != NULL, 1)) {
+        uint32_t cur_gen = __atomic_load_n(&mgr->ic_gen, __ATOMIC_RELAXED);
+        uint32_t ic_gen  = __atomic_load_n(&ic->gen, __ATOMIC_RELAXED);
+        if (__builtin_expect(ic_gen == cur_gen && ic->guest_pc == target_va && ic->fn != NULL, 1)) {
+            ctx->x[30] = ret_va;
+            ctx->pc    = target_va;
+            ic->fn(ctx);
+            return;
+        }
+    }
+    va64_call_ic_miss(ctx, ic, target_va, ret_va);
+}
+
 #ifdef __cplusplus
 }
 #endif

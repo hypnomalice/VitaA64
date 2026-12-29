@@ -77,11 +77,27 @@ int main(void) {
     VA64_CHECK(va64_mem_ld64(&ctx, unal128_va) == 0xAAAABBBBCCCCDDDDull);
     VA64_CHECK(va64_mem_ld64(&ctx, unal128_va + 8u) == 0xEEEEFFFF00001111ull);
 
-    /* 4. Unmap invalidates TLB & stack window */
+    /* 4. Flat-bias fast path (auto-populated from primary region + explicit va64_ctx_bind_flat_window) */
+    VA64_CHECK(ctx.flat_guest_lo == heap_va && ctx.flat_guest_hi == heap_va + 65536u);
+    VA64_CHECK(va64_ctx_translate_span_fast(&ctx, heap_va + 0x2000u, 8u) == (void *)(heap + 0x2000u));
+
+    /* Explicit standalone flat-bias bind on a context with arena == NULL */
+    uint8_t flat_buf[4096];
+    memset(flat_buf, 0, sizeof(flat_buf));
+    Va64CpuCtx flat_ctx;
+    memset(&flat_ctx, 0, sizeof(flat_ctx));
+    const uint64_t flat_va = 0x0000005000000000ull;
+    va64_ctx_bind_flat_window(&flat_ctx, flat_va, flat_buf, sizeof(flat_buf));
+    va64_mem_st64(&flat_ctx, flat_va + 0x120u, 0xFEDCBA9876543210ull);
+    VA64_CHECK(va64_mem_ld64(&flat_ctx, flat_va + 0x120u) == 0xFEDCBA9876543210ull);
+    VA64_CHECK(va64_ctx_translate_span_fast(&flat_ctx, flat_va + sizeof(flat_buf) - 4u, 8u) == NULL);
+
+    /* 5. Unmap invalidates TLB, stack window, & flat window */
     VA64_CHECK(va64_arena_unmap(&arena, heap_va) == VA64_OK);
     VA64_CHECK(va64_arena_translate_fast(&arena, heap_va + 0x1040u) == NULL);
     VA64_CHECK(va64_ctx_translate_fast(&ctx, heap_va + 0x1040u) == NULL);
     VA64_CHECK(ctx.stack_host == NULL);
+    VA64_CHECK(ctx.flat_guest_lo != heap_va);
 
     free(heap);
     printf("[PASS] test_va64_arena (64->32 map, 8B TLB, stack window, cross-boundary & unaligned atomics, ptr compress)\n");

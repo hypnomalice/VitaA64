@@ -844,7 +844,8 @@ def lift_simd(insn: int) -> Optional[List[str]]:
 
 
 def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
-              known_funcs: Dict[int, str], labels: Set[int]) -> Tuple[List[str], bool]:
+              known_funcs: Dict[int, str], labels: Set[int],
+              emit_ic: bool = False) -> Tuple[List[str], bool]:
     """Decode one 32-bit little-endian AArch64 instruction into C11 lines.
     Returns (lines, supported)."""
 
@@ -862,6 +863,8 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         ret_va = va + 4
         if target_va in known_funcs:
             return f"ctx->x[30] = 0x{ret_va:016x}ull; {known_funcs[target_va]}(ctx);"
+        if emit_ic:
+            return f"{{ static Va64CallSiteIc _ic = {{ 0ull, NULL, 0u }}; va64_call_ic(ctx, &_ic, 0x{target_va:016x}ull, 0x{ret_va:016x}ull); }}"
         if target_va < 0x100000000 and ret_va < 0x100000000:
             return f"va64_bl32(ctx, 0x{target_va:x}u, 0x{ret_va:x}u);"
         return f"va64_bl64(ctx, 0x{target_va:016x}ull, 0x{ret_va:016x}ull);"
@@ -893,6 +896,8 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         return [f"ctx->pc = {r_read(rn, False, 1)}; va64_b64(ctx, ctx->pc); return;"], True
     if (insn & 0xFFFFFC1F) == 0xD63F0000:
         rn = (insn >> 5) & 0x1F
+        if emit_ic:
+            return [f"{{ static Va64CallSiteIc _ic = {{ 0ull, NULL, 0u }}; va64_call_ic(ctx, &_ic, {r_read(rn, False, 1)}, 0x{va + 4:016x}ull); }}"], True
         return [f"va64_blr(ctx, {r_read(rn, False, 1)}, 0x{va + 4:016x}ull);"], True
 
     # Unconditional B / BL
@@ -1403,7 +1408,7 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         rd = insn & 0x1F
         if ftype in (0, 1):
             lane = "f32[0]" if ftype == 0 else "f64[0]"
-            clr = f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; " if ftype == 0 else f"ctx->v[{rd}].u64[1] = 0ull; "
+            vset = "va64_vset_f32" if ftype == 0 else "va64_vset_f64"
             a, n, m = f"ctx->v[{ra}].{lane}", f"ctx->v[{rn}].{lane}", f"ctx->v[{rm}].{lane}"
             if o1 == 0 and o0 == 0:
                 rhs = f"({a} + ({n} * {m}))"
@@ -1413,7 +1418,7 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
                 rhs = f"(-{a} - ({n} * {m}))"
             else:
                 rhs = f"(-{a} + ({n} * {m}))"
-            return [f"{{ {'float' if ftype == 0 else 'double'} _r = {rhs}; {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+            return [f"{vset}(&ctx->v[{rd}], {rhs});"], True
 
     # Scalar Floating-Point 2-source: FMUL / FDIV / FADD / FSUB / FMAX / FMIN / FMAXNM / FMINNM
     if (insn & 0x5F200C00) == 0x1E200800:
@@ -1446,9 +1451,8 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
             elif opcode == 8:
                 expr = f"(-(({a}) * ({b})))"
             if expr is not None:
-                ft = "float" if ftype == 0 else "double"
-                clr = f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; " if ftype == 0 else f"ctx->v[{rd}].u64[1] = 0ull; "
-                return [f"{{ {ft} _r = {expr}; {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+                vset = "va64_vset_f32" if ftype == 0 else "va64_vset_f64"
+                return [f"{vset}(&ctx->v[{rd}], {expr});"], True
 
     # Scalar Floating-Point FCMP / FCMPE
     if (insn & 0x5F203C07) == 0x1E202000:
@@ -1483,9 +1487,8 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         rd = insn & 0x1F
         if ftype in (0, 1):
             lane = "f32[0]" if ftype == 0 else "f64[0]"
-            ft = "float" if ftype == 0 else "double"
-            clr = f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; " if ftype == 0 else f"ctx->v[{rd}].u64[1] = 0ull; "
-            return [f"{{ {ft} _r = va64_cond_holds(ctx->nzcv, {cond}u) ? ctx->v[{rn}].{lane} : ctx->v[{rm}].{lane}; {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+            vset = "va64_vset_f32" if ftype == 0 else "va64_vset_f64"
+            return [f"{vset}(&ctx->v[{rd}], va64_cond_holds(ctx->nzcv, {cond}u) ? ctx->v[{rn}].{lane} : ctx->v[{rm}].{lane});"], True
 
     # Scalar Floating-Point FMOV (immediate)
     if (insn & 0x5F201FE0) == 0x1E201000:
@@ -1495,8 +1498,8 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         if ftype in (0, 1):
             fv = decode_fp8_imm(imm8)
             if ftype == 0:
-                return [f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].f32[0] = {fv!r}f;"], True
-            return [f"ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].f64[0] = {fv!r};"], True
+                return [f"va64_vset_f32(&ctx->v[{rd}], {fv!r}f);"], True
+            return [f"va64_vset_f64(&ctx->v[{rd}], {fv!r});"], True
 
     # Scalar Floating-Point <-> Integer conversions & FMOV (GPR <-> FP)
     if (insn & 0x5F20FC00) == 0x1E200000:
@@ -1509,11 +1512,12 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         if ftype in (0, 1):
             lane = "f32[0]" if ftype == 0 else "f64[0]"
             ft = "float" if ftype == 0 else "double"
+            vset = "va64_vset_f32" if ftype == 0 else "va64_vset_f64"
             if rmode == 0 and opcode == 2:  # SCVTF
                 st = "(int64_t)" if sf else "(int32_t)"
-                return [f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].{lane} = ({ft}){st}{r_read(rn, False, sf)};"], True
+                return [f"{vset}(&ctx->v[{rd}], ({ft}){st}{r_read(rn, False, sf)});"], True
             if rmode == 0 and opcode == 3:  # UCVTF
-                return [f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].{lane} = ({ft}){r_read(rn, False, sf)};"], True
+                return [f"{vset}(&ctx->v[{rd}], ({ft}){r_read(rn, False, sf)});"], True
             if opcode in (0, 1, 4, 5):  # FCVT{N,P,M,Z,A}{S,U}
                 is_u = (opcode & 1) == 1
                 is_a = (opcode >= 4)
@@ -1536,8 +1540,9 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
                 uf = "u32[0]" if ftype == 0 else "u64[0]"
                 return [r_write(rd, f"ctx->v[{rn}].{uf}", False, sf)], True
             if rmode == 0 and opcode == 7:  # FMOV GPR -> FP
-                uf = "u32[0]" if ftype == 0 else "u64[0]"
-                return [f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].{uf} = {r_read(rn, False, sf)};"], True
+                if ftype == 0:
+                    return [f"ctx->v[{rd}].u32[0] = {r_read(rn, False, sf)}; ctx->v[{rd}].u32[1] = 0u; ctx->v[{rd}].u64[1] = 0ull;"], True
+                return [f"ctx->v[{rd}].u64[0] = {r_read(rn, False, sf)}; ctx->v[{rd}].u64[1] = 0ull;"], True
         elif ftype == 2 and sf == 1 and rmode == 1 and opcode in (6, 7):  # FMOV V.D[1] <-> X
             if opcode == 6:
                 return [r_write(rd, f"ctx->v[{rn}].u64[1]", False, 1)], True
@@ -1551,31 +1556,30 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         rd = insn & 0x1F
         if ftype in (0, 1):
             lane = "f32[0]" if ftype == 0 else "f64[0]"
-            ft = "float" if ftype == 0 else "double"
             sfx = "f" if ftype == 0 else ""
-            clr = f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; " if ftype == 0 else f"ctx->v[{rd}].u64[1] = 0ull; "
+            vset = "va64_vset_f32" if ftype == 0 else "va64_vset_f64"
             if opcode == 0:
-                return [f"{{ {ft} _r = ctx->v[{rn}].{lane}; {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+                return [f"{vset}(&ctx->v[{rd}], ctx->v[{rn}].{lane});"], True
             if opcode == 1:
-                return [f"{{ {ft} _r = fabs{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+                return [f"{vset}(&ctx->v[{rd}], fabs{sfx}(ctx->v[{rn}].{lane}));"], True
             if opcode == 2:
-                return [f"{{ {ft} _r = -ctx->v[{rn}].{lane}; {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+                return [f"{vset}(&ctx->v[{rd}], -ctx->v[{rn}].{lane});"], True
             if opcode == 3:
-                return [f"{{ {ft} _r = sqrt{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+                return [f"{vset}(&ctx->v[{rd}], sqrt{sfx}(ctx->v[{rn}].{lane}));"], True
             if opcode == 4:  # FCVT Sd, Dn
-                return [f"{{ float _r = (float)ctx->v[{rn}].{lane}; ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].f32[0] = _r; }}"], True
+                return [f"va64_vset_f32(&ctx->v[{rd}], (float)ctx->v[{rn}].{lane});"], True
             if opcode == 5:  # FCVT Dd, Sn
-                return [f"{{ double _r = (double)ctx->v[{rn}].{lane}; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].f64[0] = _r; }}"], True
+                return [f"va64_vset_f64(&ctx->v[{rd}], (double)ctx->v[{rn}].{lane});"], True
             if opcode in (8, 14, 15):  # FRINTN/X/I
-                return [f"{{ {ft} _r = rint{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+                return [f"{vset}(&ctx->v[{rd}], rint{sfx}(ctx->v[{rn}].{lane}));"], True
             if opcode == 12:  # FRINTA
-                return [f"{{ {ft} _r = round{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+                return [f"{vset}(&ctx->v[{rd}], round{sfx}(ctx->v[{rn}].{lane}));"], True
             if opcode == 9:  # FRINTP
-                return [f"{{ {ft} _r = ceil{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+                return [f"{vset}(&ctx->v[{rd}], ceil{sfx}(ctx->v[{rn}].{lane}));"], True
             if opcode == 10:  # FRINTM
-                return [f"{{ {ft} _r = floor{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+                return [f"{vset}(&ctx->v[{rd}], floor{sfx}(ctx->v[{rn}].{lane}));"], True
             if opcode == 11:  # FRINTZ
-                return [f"{{ {ft} _r = trunc{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+                return [f"{vset}(&ctx->v[{rd}], trunc{sfx}(ctx->v[{rn}].{lane}));"], True
 
     # NEON / ASIMD
     simd_res = lift_simd(insn)
@@ -1676,12 +1680,25 @@ def _flags_live_from(insns: List[int], start_idx: int, fn_start: int, depth: int
     return True
 
 
-def _decode_cmp_like(insn: int) -> Optional[Tuple[str, int, str, str]]:
-    """If `insn` is a flag-setting compare with Rd=ZR (CMP/CMN/TST), return (kind, sf, lhs, rhs)."""
+def _is_branch_or_control(insn: int) -> bool:
+    if (insn & 0xFFFFFC1F) in (0xD65F0000, 0xD61F0000, 0xD63F0000):  # RET/BR/BLR
+        return True
+    if (insn & 0xFFE0001F) == 0xD4200000:  # BRK
+        return True
+    if (insn & 0x7C000000) == 0x14000000:  # B/BL
+        return True
+    if (insn & 0xFF000010) == 0x54000000:  # B.cond
+        return True
+    if (insn & 0x7E000000) in (0x34000000, 0x36000000):  # CBZ/CBNZ/TBZ/TBNZ
+        return True
+    return False
+
+
+def _decode_cmp_like(insn: int) -> Optional[Tuple[str, int, str, str, int]]:
+    """If `insn` is a flag-setting ALU/FP compare (`SUBS`/`ADDS`/`ANDS` with any Rd,
+    extended-register `SUBS`/`ADDS`, or `FCMP`/`FCMPE`), return `(kind, sf, lhs, rhs, rd)`."""
     rd = insn & 0x1F
-    if rd != 31:
-        return None
-    # SUBS/ADDS (immediate): CMP / CMN
+    # SUBS/ADDS (immediate): CMP / CMN / counted-loop SUBS/ADDS
     if (insn & 0x1F800000) == 0x11000000 and ((insn >> 29) & 1):
         sf = (insn >> 31) & 1
         sub = (insn >> 30) & 1
@@ -1692,8 +1709,8 @@ def _decode_cmp_like(insn: int) -> Optional[Tuple[str, int, str, str]]:
         rn = (insn >> 5) & 0x1F
         lhs = r_read(rn, True, sf)
         rhs = f"0x{imm12:x}ull" if sf else f"0x{imm12:x}u"
-        return ("cmp" if sub else "cmn", sf, lhs, rhs)
-    # SUBS/ADDS (shifted register): CMP / CMN
+        return ("cmp" if sub else "cmn", sf, lhs, rhs, rd)
+    # SUBS/ADDS (shifted register)
     if (insn & 0x1F200000) == 0x0B000000 and ((insn >> 29) & 1):
         sf = (insn >> 31) & 1
         sub = (insn >> 30) & 1
@@ -1703,8 +1720,19 @@ def _decode_cmp_like(insn: int) -> Optional[Tuple[str, int, str, str]]:
         rn = (insn >> 5) & 0x1F
         lhs = r_read(rn, False, sf)
         rhs = apply_shift(r_read(rm, False, sf), stype, imm6, sf)
-        return ("cmp" if sub else "cmn", sf, lhs, rhs)
-    # ANDS (immediate): TST
+        return ("cmp" if sub else "cmn", sf, lhs, rhs, rd)
+    # SUBS/ADDS (extended register): CMP / CMN extended
+    if (insn & 0x1FE00000) == 0x0B200000 and ((insn >> 29) & 1):
+        sf = (insn >> 31) & 1
+        sub = (insn >> 30) & 1
+        rm = (insn >> 16) & 0x1F
+        option = (insn >> 13) & 7
+        imm3 = (insn >> 10) & 7
+        rn = (insn >> 5) & 0x1F
+        lhs = r_read(rn, True, sf)
+        rhs = apply_extend(rm, option, imm3, sf)
+        return ("cmp" if sub else "cmn", sf, lhs, rhs, rd)
+    # ANDS (immediate): TST / ANDS
     if (insn & 0x1F800000) == 0x12000000 and ((insn >> 29) & 3) == 3:
         sf = (insn >> 31) & 1
         N = (insn >> 22) & 1
@@ -1715,8 +1743,8 @@ def _decode_cmp_like(insn: int) -> Optional[Tuple[str, int, str, str]]:
             rn = (insn >> 5) & 0x1F
             lhs = r_read(rn, False, sf)
             rhs = f"0x{imm:x}ull" if sf else f"0x{imm:x}u"
-            return ("tst", sf, lhs, rhs)
-    # ANDS (shifted register, non-inverted): TST
+            return ("tst", sf, lhs, rhs, rd)
+    # ANDS (shifted register, non-inverted): TST / ANDS
     if (insn & 0x1F000000) == 0x0A000000 and ((insn >> 29) & 3) == 3 and ((insn >> 21) & 1) == 0:
         sf = (insn >> 31) & 1
         stype = (insn >> 22) & 3
@@ -1725,12 +1753,40 @@ def _decode_cmp_like(insn: int) -> Optional[Tuple[str, int, str, str]]:
         rn = (insn >> 5) & 0x1F
         lhs = r_read(rn, False, sf)
         rhs = apply_shift(r_read(rm, False, sf), stype, imm6, sf)
-        return ("tst", sf, lhs, rhs)
+        return ("tst", sf, lhs, rhs, rd)
+    # Scalar FCMP / FCMPE (f32 / f64)
+    if (insn & 0x5F203C07) == 0x1E202000:
+        ftype = (insn >> 22) & 3
+        if ftype in (0, 1):
+            rm = (insn >> 16) & 0x1F
+            rn = (insn >> 5) & 0x1F
+            is_zero = (insn >> 3) & 1
+            lane = "f32[0]" if ftype == 0 else "f64[0]"
+            lhs = f"ctx->v[{rn}].{lane}"
+            rhs = ("0.0f" if ftype == 0 else "0.0") if is_zero else f"ctx->v[{rm}].{lane}"
+            return ("fcmp", ftype, lhs, rhs, 31)
     return None
 
 
 def _fused_cond_expr(kind: str, sf: int, lhs: str, rhs: str, cond: int) -> Optional[str]:
     """Return an exact native C boolean expression for (kind, cond), or None to fall back."""
+    if kind == "fcmp":
+        # Exact IEEE-754 AArch64 FCMP NZCV semantics (including NaN -> C|V):
+        if cond == 0x0: return f"(({lhs}) == ({rhs}))"
+        if cond == 0x1: return f"(({lhs}) != ({rhs}))"
+        if cond == 0x2: return f"(!(({lhs}) < ({rhs})))"
+        if cond == 0x3: return f"(({lhs}) < ({rhs}))"
+        if cond == 0x4: return f"(({lhs}) < ({rhs}))"
+        if cond == 0x5: return f"(!(({lhs}) < ({rhs})))"
+        if cond == 0x6: return f"((({lhs}) != ({lhs})) || (({rhs}) != ({rhs})))"
+        if cond == 0x7: return f"((({lhs}) == ({lhs})) && (({rhs}) == ({rhs})))"
+        if cond == 0x8: return f"(!(({lhs}) <= ({rhs})))"
+        if cond == 0x9: return f"(({lhs}) <= ({rhs}))"
+        if cond == 0xA: return f"(({lhs}) >= ({rhs}))"
+        if cond == 0xB: return f"(!(({lhs}) >= ({rhs})))"
+        if cond == 0xC: return f"(({lhs}) > ({rhs}))"
+        if cond == 0xD: return f"(!(({lhs}) > ({rhs})))"
+        return None
     st = "int64_t" if sf else "int32_t"
     ut = "uint64_t" if sf else "uint32_t"
     if kind == "cmp":
@@ -1738,6 +1794,8 @@ def _fused_cond_expr(kind: str, sf: int, lhs: str, rhs: str, cond: int) -> Optio
         if cond == 0x1: return f"(({ut})({lhs}) != ({ut})({rhs}))"
         if cond == 0x2: return f"(({ut})({lhs}) >= ({ut})({rhs}))"
         if cond == 0x3: return f"(({ut})({lhs}) < ({ut})({rhs}))"
+        if cond == 0x4: return f"(({st})(({ut})({lhs}) - ({ut})({rhs})) < 0)"
+        if cond == 0x5: return f"(({st})(({ut})({lhs}) - ({ut})({rhs})) >= 0)"
         if cond == 0x8: return f"(({ut})({lhs}) > ({ut})({rhs}))"
         if cond == 0x9: return f"(({ut})({lhs}) <= ({ut})({rhs}))"
         if cond == 0xA: return f"(({st})({lhs}) >= ({st})({rhs}))"
@@ -1754,7 +1812,19 @@ def _fused_cond_expr(kind: str, sf: int, lhs: str, rhs: str, cond: int) -> Optio
     if kind == "cmn":
         if cond == 0x0: return f"((({ut})({lhs}) + ({ut})({rhs})) == 0u)"
         if cond == 0x1: return f"((({ut})({lhs}) + ({ut})({rhs})) != 0u)"
+        if cond == 0x4: return f"(({st})(({ut})({lhs}) + ({ut})({rhs})) < 0)"
+        if cond == 0x5: return f"(({st})(({ut})({lhs}) + ({ut})({rhs})) >= 0)"
         return None
+    return None
+
+
+def _fused_result_only_cond(res_var: str, sf: int, cond: int) -> Optional[str]:
+    """For EQ/NE/MI/PL after writing Rd, test the result directly with zero aliasing."""
+    st = "int64_t" if sf else "int32_t"
+    if cond == 0x0: return f"(({res_var}) == 0u)"
+    if cond == 0x1: return f"(({res_var}) != 0u)"
+    if cond == 0x4: return f"(({st})({res_var}) < 0)"
+    if cond == 0x5: return f"(({st})({res_var}) >= 0)"
     return None
 
 
@@ -1938,7 +2008,8 @@ def _collect_branch_targets(insns: List[int], va_start: int, fn_end: int) -> Set
 def lift_function(name: str, va_start: int, code: bytes,
                   known_funcs: Dict[int, str],
                   elf_image: Optional[ElfImage] = None,
-                  stub_policy: Optional[str] = None) -> Tuple[str, int, int]:
+                  stub_policy: Optional[str] = None,
+                  emit_ic: bool = False) -> Tuple[str, int, int]:
     """Lift one function into compact C11 source. Returns (c_code, total_insns, supported_insns)."""
     total = len(code) // 4
     if stub_policy is not None:
@@ -2018,64 +2089,122 @@ def lift_function(name: str, va_start: int, code: bytes,
                         i += 2
                         continue
 
-        # Peephole B: CMP/CMN/TST + B.cond or CSEL/CSINC/CSINV/CSNEG when flags are dead after
-        if i + 1 < total and (va + 4) not in labels:
-            cmp_info = _decode_cmp_like(insn)
-            if cmp_info is not None:
-                kind, c_sf, c_lhs, c_rhs = cmp_info
-                nxt = insns[i + 1]
-                # Case B1: CMP/CMN/TST + B.cond
-                if (nxt & 0xFF000010) == 0x54000000:
-                    cond = nxt & 0xF
+        # Peephole B: Flag-setter (CMP/CMN/TST/SUBS/ADDS/ANDS/FCMP/FCMPE, Rd=ZR or Rd!=31)
+        # + B.cond / CSEL / CSINC / CSINV / CSNEG / FCSEL (adjacent or deferred across 1..3
+        # non-flag-clobbering, non-branch instructions) when PSTATE.NZCV is dead afterward.
+        cmp_info = _decode_cmp_like(insn)
+        if cmp_info is not None:
+            kind, c_sf, c_lhs, c_rhs, c_rd = cmp_info
+            fused = False
+            for k in range(1, 5):  # 0..3 intervening instructions
+                if i + k >= total or (va + 4 * k) in labels:
+                    break
+                cand = insns[i + k]
+                cand_va = va + 4 * k
+                consumer_kind = None
+                cond = -1
+                if (cand & 0xFF000010) == 0x54000000:
+                    consumer_kind = "bcond"
+                    cond = cand & 0xF
+                elif (cand & 0x1FE00800) == 0x1A800000:
+                    consumer_kind = "csel"
+                    cond = (cand >> 12) & 0xF
+                elif (cand & 0x5F200C00) == 0x1E200C00 and ((cand >> 22) & 3) in (0, 1):
+                    consumer_kind = "fcsel"
+                    cond = (cand >> 12) & 0xF
+
+                if consumer_kind is not None:
                     expr = _fused_cond_expr(kind, c_sf, c_lhs, c_rhs, cond)
                     if expr is not None:
-                        imm19 = sign_extend((nxt >> 5) & 0x7FFFF, 19) * 4
-                        tgt_va = ((va + 4) + imm19) & 0xFFFFFFFFFFFFFFFF
-                        tgt_idx = (tgt_va - va_start) // 4 if (va_start <= tgt_va < fn_end) else -1
-                        live = _flags_live_from(insns, i + 2, va_start)
-                        if not live and tgt_idx >= 0:
-                            live = _flags_live_from(insns, tgt_idx, va_start)
+                        live = _flags_live_from(insns, i + k + 1, va_start)
+                        tgt_va = 0
+                        if consumer_kind == "bcond":
+                            imm19 = sign_extend((cand >> 5) & 0x7FFFF, 19) * 4
+                            tgt_va = (cand_va + imm19) & 0xFFFFFFFFFFFFFFFF
+                            tgt_idx = (tgt_va - va_start) // 4 if (va_start <= tgt_va < fn_end) else -1
+                            if not live and tgt_idx >= 0:
+                                live = _flags_live_from(insns, tgt_idx, va_start)
                         if not live:
-                            if va_start <= tgt_va < fn_end:
-                                labels.add(tgt_va)
-                                bstmt = f"goto L_{tgt_va:016x};"
-                            elif tgt_va in known_funcs:
-                                bstmt = f"{known_funcs[tgt_va]}(ctx); return;"
-                            elif tgt_va < 0x100000000:
-                                bstmt = f"va64_b32(ctx, 0x{tgt_va:x}u); return;"
-                            else:
-                                bstmt = f"va64_b64(ctx, 0x{tgt_va:016x}ull); return;"
-                            decoded.append((va, [f"if {expr} {{ {bstmt} }}"]))
-                            supported += 2
-                            i += 2
-                            continue
-                # Case B2: CMP/CMN/TST + CSEL/CSINC/CSINV/CSNEG
-                if (nxt & 0x1FE00800) == 0x1A800000:
-                    cond = (nxt >> 12) & 0xF
-                    expr = _fused_cond_expr(kind, c_sf, c_lhs, c_rhs, cond)
-                    if expr is not None and not _flags_live_from(insns, i + 2, va_start):
-                        s_sf = (nxt >> 31) & 1
-                        s_op = (nxt >> 30) & 1
-                        s_rm = (nxt >> 16) & 0x1F
-                        s_op2 = (nxt >> 10) & 3
-                        s_rn = (nxt >> 5) & 0x1F
-                        s_rd = nxt & 0x1F
-                        a = r_read(s_rn, False, s_sf)
-                        b = r_read(s_rm, False, s_sf)
-                        if s_op == 0 and s_op2 == 0:
-                            else_e = b
-                        elif s_op == 0 and s_op2 == 1:
-                            else_e = f"({b} + 1u)"
-                        elif s_op == 1 and s_op2 == 0:
-                            else_e = f"(~({b}))"
-                        else:
-                            else_e = f"(-({b}))"
-                        decoded.append((va, [r_write(s_rd, f"({expr} ? ({a}) : ({else_e}))", False, s_sf)]))
-                        supported += 2
-                        i += 2
-                        continue
+                            # Lift intervening instructions (if any)
+                            mid_stmts: List[str] = []
+                            mid_ok = 0
+                            for m in range(1, k):
+                                ms, mok = lift_insn(va + 4 * m, insns[i + m], va_start, fn_end, known_funcs, labels, emit_ic=emit_ic)
+                                if mok:
+                                    mid_ok += 1
+                                mid_stmts.extend(ms)
 
-        stmts, ok = lift_insn(va, insn, va_start, fn_end, known_funcs, labels)
+                            def emit_consumer(cond_expr: str) -> str:
+                                if consumer_kind == "bcond":
+                                    if va_start <= tgt_va < fn_end:
+                                        labels.add(tgt_va)
+                                        bstmt = f"goto L_{tgt_va:016x};"
+                                    elif tgt_va in known_funcs:
+                                        bstmt = f"{known_funcs[tgt_va]}(ctx); return;"
+                                    elif tgt_va < 0x100000000:
+                                        bstmt = f"va64_b32(ctx, 0x{tgt_va:x}u); return;"
+                                    else:
+                                        bstmt = f"va64_b64(ctx, 0x{tgt_va:016x}ull); return;"
+                                    return f"if ({cond_expr}) {{ {bstmt} }}"
+                                if consumer_kind == "csel":
+                                    s_sf = (cand >> 31) & 1
+                                    s_op = (cand >> 30) & 1
+                                    s_rm = (cand >> 16) & 0x1F
+                                    s_op2 = (cand >> 10) & 3
+                                    s_rn = (cand >> 5) & 0x1F
+                                    s_rd = cand & 0x1F
+                                    a = r_read(s_rn, False, s_sf)
+                                    b = r_read(s_rm, False, s_sf)
+                                    if s_op == 0 and s_op2 == 0:
+                                        else_e = b
+                                    elif s_op == 0 and s_op2 == 1:
+                                        else_e = f"({b} + 1u)"
+                                    elif s_op == 1 and s_op2 == 0:
+                                        else_e = f"(~({b}))"
+                                    else:
+                                        else_e = f"(-({b}))"
+                                    return r_write(s_rd, f"(({cond_expr}) ? ({a}) : ({else_e}))", False, s_sf)
+                                # fcsel
+                                f_ft = (cand >> 22) & 3
+                                f_rm = (cand >> 16) & 0x1F
+                                f_rn = (cand >> 5) & 0x1F
+                                f_rd = cand & 0x1F
+                                lane = "f32[0]" if f_ft == 0 else "f64[0]"
+                                vset = "va64_vset_f32" if f_ft == 0 else "va64_vset_f64"
+                                return f"{vset}(&ctx->v[{f_rd}], ({cond_expr}) ? ctx->v[{f_rn}].{lane} : ctx->v[{f_rm}].{lane});"
+
+                            ut = "uint64_t" if c_sf else "uint32_t"
+                            op_sym = "-" if kind == "cmp" else ("+" if kind == "cmn" else "&")
+                            stmts_out: List[str] = []
+                            if c_rd == 31:
+                                if k == 1:
+                                    stmts_out.append(emit_consumer(expr))
+                                else:
+                                    stmts_out.append(f"{{ bool _fc = {expr};")
+                                    stmts_out.extend(mid_stmts)
+                                    stmts_out.append(f"{emit_consumer('_fc')} }}")
+                            else:
+                                res_cond = _fused_result_only_cond(r_read(c_rd, False, c_sf), c_sf, cond)
+                                if k == 1 and res_cond is not None and consumer_kind == "bcond":
+                                    stmts_out.append(r_write(c_rd, f"(({ut})({c_lhs}) {op_sym} ({ut})({c_rhs}))", False, c_sf))
+                                    stmts_out.append(emit_consumer(res_cond))
+                                else:
+                                    stmts_out.append(f"{{ {ut} _fa = ({ut})({c_lhs}), _fb = ({ut})({c_rhs}); bool _fc = {_fused_cond_expr(kind, c_sf, '_fa', '_fb', cond)};")
+                                    stmts_out.append(r_write(c_rd, f"(_fa {op_sym} _fb)", False, c_sf))
+                                    stmts_out.extend(mid_stmts)
+                                    stmts_out.append(f"{emit_consumer('_fc')} }}")
+
+                            decoded.append((va, stmts_out))
+                            supported += 2 + mid_ok
+                            i += k + 1
+                            fused = True
+                    break
+                if _insn_reads_nzcv(cand) or _insn_clobbers_nzcv_or_exits(cand) or _is_branch_or_control(cand):
+                    break
+            if fused:
+                continue
+
+        stmts, ok = lift_insn(va, insn, va_start, fn_end, known_funcs, labels, emit_ic=emit_ic)
         if ok:
             supported += 1
         decoded.append((va, stmts))
@@ -2222,7 +2351,8 @@ def audit_elf_coverage(blob: bytes, max_samples: int = 250000) -> Dict[str, dict
 def emit_translation_unit(funcs: List[Tuple[str, int, bytes]], shard_name: str,
                           elf_image: Optional[ElfImage] = None,
                           stubs: Optional[Dict[int, str]] = None,
-                          emit_prx_module: bool = False) -> Tuple[str, Dict[str, int]]:
+                          emit_prx_module: bool = False,
+                          emit_ic: bool = False) -> Tuple[str, Dict[str, int]]:
     known = {va: name for name, va, _ in funcs}
     stubs = stubs or {}
     parts: List[str] = [
@@ -2242,7 +2372,7 @@ def emit_translation_unit(funcs: List[Tuple[str, int, bytes]], shard_name: str,
         policy = stubs.get(va)
         if policy is not None:
             stubbed_funcs += 1
-        src, tot, sup = lift_function(name, va, code, known, elf_image=elf_image, stub_policy=policy)
+        src, tot, sup = lift_function(name, va, code, known, elf_image=elf_image, stub_policy=policy, emit_ic=emit_ic)
         total_insns += tot
         supported_insns += sup
         parts.append(src)
@@ -2312,6 +2442,8 @@ def main() -> int:
                     help="Guest VA bias added to ELF64 segment VAs when using --symbols-json")
     ap.add_argument("--shard-module", action="store_true",
                     help="Emit Vita PRX module_start/module_stop footer binding dispatch table")
+    ap.add_argument("--inline-cache", action="store_true",
+                    help="Emit monomorphic Va64CallSiteIc slots on BLR and cross-shard BL calls")
     ap.add_argument("--stats-json", type=Path, default=None, help="Optional JSON stats output path")
     ap.add_argument("--coverage-only", action="store_true",
                     help="Audit executable section opcode coverage without emitting C11")
@@ -2342,7 +2474,8 @@ def main() -> int:
 
     stubs = _load_stubs_json(args.stubs_json) if args.stubs_json is not None else {}
     c_src, stats = emit_translation_unit(
-        funcs, args.shard_name, elf_image=elf_image, stubs=stubs, emit_prx_module=args.shard_module
+        funcs, args.shard_name, elf_image=elf_image, stubs=stubs,
+        emit_prx_module=args.shard_module, emit_ic=args.inline_cache,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(c_src, encoding="utf-8")

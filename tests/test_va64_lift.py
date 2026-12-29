@@ -261,6 +261,29 @@ def build_test_funcs():
         enc_ret(),
     ]
 
+    # fn9: wave1_peepholes ->
+    # 1) Counted loop: SUBS X0, X0, #1; B.NE -2 (fused without va64_subs64!)
+    # 2) Deferred compare across 2 intervening insns: CMP X1, X2; ADD X3, X3, #10; ADD X4, X4, #20; B.LT +2
+    # 3) Extended-reg CMP: CMP X1, W2, SXTW; CSEL X5, X1, X2, GT
+    # 4) FCMP + B.GT / FCSEL (already tested in fn4, verify fused without va64_fcmp_f32!)
+    wave1_insns = [
+        enc_movz_x(6, 0),            # 0: x6 = 0 (accumulator)
+        # loop:
+        enc_add_reg_x(6, 6, 0),      # 1: x6 += x0
+        enc_subs_imm_x(0, 0, 1),     # 2: subs x0, x0, #1 (Rd != 31!)
+        enc_b_cond(0x1, -2),         # 3: b.ne loop (insn 1)
+        # deferred compare across 2 intervening insns:
+        enc_subs_imm_x(31, 1, 5),    # 4: cmp x1, #5
+        0x91002863,                  # 5: add x3, x3, #10
+        0x91005084,                  # 6: add x4, x4, #20
+        enc_b_cond(0xB, 2),          # 7: b.lt +2 (-> insn 9, skips insn 8)
+        enc_movz_x(3, 999),          # 8: skipped when x1 < 5
+        # extended-reg CMP (SUBS XZR, X1, W2, SXTW): sf=1, op=1, S=1, 0x0B200000 -> 0xEB22C03F
+        0xEB22C03F,                  # 9: cmp x1, w2, sxtw (rm=2, opt=6(SXTW), rn=1, rd=31)
+        0x9A82C025,                  # 10: csel x5, x1, x2, gt (cond=0xC)
+        enc_ret(),                   # 11
+    ]
+
     return [
         ("va64_test_fact", 0x0000000100001000, struct.pack(f"<{len(fact_insns)}I", *fact_insns)),
         ("va64_test_stack", 0x0000000100002000, struct.pack(f"<{len(stack_insns)}I", *stack_insns)),
@@ -270,6 +293,7 @@ def build_test_funcs():
         ("va64_test_atomic", 0x0000000100006000, struct.pack(f"<{len(atomic_insns)}I", *atomic_insns)),
         ("va64_test_switch", 0x0000000100007000, struct.pack(f"<{len(jt_insns)}I", *jt_insns)),
         ("va64_test_audit_fixes", 0x0000000100008000, struct.pack(f"<{len(audit_insns)}I", *audit_insns)),
+        ("va64_test_wave1", 0x0000000100009000, struct.pack(f"<{len(wave1_insns)}I", *wave1_insns)),
     ]
 
 
@@ -288,13 +312,32 @@ def main() -> int:
     )
     assert int(plan[0]["va_end"], 0) == 0x1400, f"Expected va_end=0x1400, got {plan[0]['va_end']}"
 
+    # Verify va64_shard_plan --hot-funcs splits pinned arm-O3 hot shards from thumb-Os cold shards
+    hot_plan = va64_shard_plan.plan_shards(
+        [{"va": "0x1000", "size": 0x100, "name": "hot_inner"},
+         {"va": "0x2000", "size": 0x100, "name": "cold_init"}],
+        max_shard_bytes=1024 * 1024, thumb_expansion=1.6,
+        hot_names={"hot_inner"},
+    )
+    assert len(hot_plan) == 2 and hot_plan[0]["pinned"] is True and hot_plan[0]["mode"] == "arm-O3"
+    assert hot_plan[1]["pinned"] is False and hot_plan[1]["mode"] == "thumb-Os"
+
+    # Verify optional monomorphic call-site IC emission for BLR and cross-shard BL
+    ic_insns = [0x94001000, 0xD63F0100, enc_ret()]  # bl +0x4000; blr x8; ret
+    ic_src, _, _ = va64_lift.lift_function("va64_test_ic", 0x1000, struct.pack("<3I", *ic_insns), {}, emit_ic=True)
+    assert ic_src.count("va64_call_ic(") == 2, f"Expected 2 monomorphic call-site ICs:\n{ic_src}"
+
     funcs = build_test_funcs()
     c_src, stats = va64_lift.emit_translation_unit(funcs, "test_shard")
-    assert stats["functions"] == 8
+    assert stats["functions"] == 9
     # fn7 embeds 3 raw jump-table data words; all other instructions must be 100% supported
     assert stats["supported_insns"] == stats["total_insns"] - 3, f"Unexpected unsupported insns: {stats}"
     assert "switch (ctx->pc)" in c_src, "Jump-table BR Xn was not recovered as switch!"
     assert "va64_mem_ldxr" in c_src and "va64_mem_stxr" in c_src, "LDXR/STXR not lowered to real atomics!"
+    assert "va64_vset_f32" in c_src, "Scalar F32 writes should use va64_vset_f32!"
+    assert "va64_fcmp_f32" not in c_src, "FCMP + FCSEL in fn4 should be fused natively!"
+    w1_fn = c_src[c_src.index("void va64_test_wave1"):]
+    assert "va64_subs64" not in w1_fn, f"Peephole B failed to fuse wave1 compares:\n{w1_fn}"
 
     harness = r'''
 #include <vitaa64/vitaa64.h>
@@ -311,6 +354,7 @@ extern void va64_test_simd_ext(Va64CpuCtx *ctx);
 extern void va64_test_atomic(Va64CpuCtx *ctx);
 extern void va64_test_switch(Va64CpuCtx *ctx);
 extern void va64_test_audit_fixes(Va64CpuCtx *ctx);
+extern void va64_test_wave1(Va64CpuCtx *ctx);
 extern const Va64FnEntry test_shard_dispatch[];
 extern const uint32_t test_shard_dispatch_count;
 
@@ -445,8 +489,20 @@ int main(void) {
     if ((uint32_t)ctx.x[5] != (uint32_t)INT32_MIN) return 35;
     if (ctx.x[8] == 0ull) return 36;
 
-    if (test_shard_dispatch_count != 8u) return 5;
-    printf("[PASS] test_va64_lift (fact/stack/NEON/FP-mem/ZIP1/LDXR-STXR-CAS/BR-switch/audit-fixes all verified)\n");
+    /* 9. Wave 1 Peephole B (counted SUBS+B.NE, deferred CMP across 2 insns, ext-reg CMP+CSEL) */
+    ctx.x[0] = 10ull; /* sum 10..1 == 55 */
+    ctx.x[1] = 3ull;  /* < 5, and > (int32_t)-4 */
+    ctx.x[2] = (uint64_t)(uint32_t)(-4); /* SXTW -> -4 */
+    ctx.x[3] = 1ull;
+    ctx.x[4] = 2ull;
+    ctx.x[5] = 0ull;
+    va64_test_wave1(&ctx);
+    if (ctx.x[0] != 0ull || ctx.x[6] != 55ull) return 40;
+    if (ctx.x[3] != 11ull || ctx.x[4] != 22ull) return 41;
+    if (ctx.x[5] != 3ull) return 42;
+
+    if (test_shard_dispatch_count != 9u) return 5;
+    printf("[PASS] test_va64_lift (fact/stack/NEON/FP-mem/ZIP1/LDXR-STXR-CAS/BR-switch/audit-fixes/wave1-peepholes all verified)\n");
     return 0;
 }
 '''

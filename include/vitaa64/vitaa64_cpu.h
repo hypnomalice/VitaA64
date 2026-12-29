@@ -31,6 +31,22 @@ static inline bool va64_cond_holds(uint32_t nzcv, uint32_t cond) {
 
 /** AArch64 `ADDS Xd, Xn, Xm`: 64-bit add setting exact N, Z, C, V flags. */
 static inline uint64_t va64_adds64(uint64_t a, uint64_t b, uint32_t *nzcv) {
+#if defined(__arm__) && !defined(__aarch64__)
+    if (!nzcv) return a + b;
+    uint32_t a_lo = (uint32_t)a, a_hi = (uint32_t)(a >> 32);
+    uint32_t b_lo = (uint32_t)b, b_hi = (uint32_t)(b >> 32);
+    uint32_t r_lo, r_hi, apsr;
+    __asm__("adds %0, %3, %5\n\t"
+            "adcs %1, %4, %6\n\t"
+            "mrs  %2, apsr"
+            : "=&r"(r_lo), "=r"(r_hi), "=r"(apsr)
+            : "r"(a_lo), "r"(a_hi), "r"(b_lo), "r"(b_hi)
+            : "cc");
+    uint32_t f = apsr & 0xF0000000u;
+    if (r_lo != 0u) f &= ~VA64_FLAG_Z;
+    *nzcv = f;
+    return ((uint64_t)r_hi << 32) | (uint64_t)r_lo;
+#else
     uint64_t r = a + b;
     uint32_t f = 0u;
     if (r >> 63) f |= VA64_FLAG_N;
@@ -39,10 +55,27 @@ static inline uint64_t va64_adds64(uint64_t a, uint64_t b, uint32_t *nzcv) {
     if (((~(a ^ b)) & (a ^ r)) >> 63) f |= VA64_FLAG_V;
     if (nzcv) *nzcv = f;
     return r;
+#endif
 }
 
 /** AArch64 `SUBS Xd, Xn, Xm` / `CMP Xn, Xm`: 64-bit subtract setting exact N, Z, C (not-borrow), V. */
 static inline uint64_t va64_subs64(uint64_t a, uint64_t b, uint32_t *nzcv) {
+#if defined(__arm__) && !defined(__aarch64__)
+    if (!nzcv) return a - b;
+    uint32_t a_lo = (uint32_t)a, a_hi = (uint32_t)(a >> 32);
+    uint32_t b_lo = (uint32_t)b, b_hi = (uint32_t)(b >> 32);
+    uint32_t r_lo, r_hi, apsr;
+    __asm__("subs %0, %3, %5\n\t"
+            "sbcs %1, %4, %6\n\t"
+            "mrs  %2, apsr"
+            : "=&r"(r_lo), "=r"(r_hi), "=r"(apsr)
+            : "r"(a_lo), "r"(a_hi), "r"(b_lo), "r"(b_hi)
+            : "cc");
+    uint32_t f = apsr & 0xF0000000u;
+    if (r_lo != 0u) f &= ~VA64_FLAG_Z;
+    *nzcv = f;
+    return ((uint64_t)r_hi << 32) | (uint64_t)r_lo;
+#else
     uint64_t r = a - b;
     uint32_t f = 0u;
     if (r >> 63) f |= VA64_FLAG_N;
@@ -51,10 +84,22 @@ static inline uint64_t va64_subs64(uint64_t a, uint64_t b, uint32_t *nzcv) {
     if (((a ^ b) & (a ^ r)) >> 63) f |= VA64_FLAG_V;
     if (nzcv) *nzcv = f;
     return r;
+#endif
 }
 
 /** AArch64 `ADDS Wd, Wn, Wm`: 32-bit add setting exact N, Z, C, V flags. */
 static inline uint32_t va64_adds32(uint32_t a, uint32_t b, uint32_t *nzcv) {
+#if defined(__arm__) && !defined(__aarch64__)
+    if (!nzcv) return a + b;
+    uint32_t r, apsr;
+    __asm__("adds %0, %2, %3\n\t"
+            "mrs  %1, apsr"
+            : "=r"(r), "=r"(apsr)
+            : "r"(a), "r"(b)
+            : "cc");
+    *nzcv = apsr & 0xF0000000u;
+    return r;
+#else
     uint32_t r = a + b;
     uint32_t f = 0u;
     if (r >> 31) f |= VA64_FLAG_N;
@@ -63,10 +108,22 @@ static inline uint32_t va64_adds32(uint32_t a, uint32_t b, uint32_t *nzcv) {
     if (((~(a ^ b)) & (a ^ r)) >> 31) f |= VA64_FLAG_V;
     if (nzcv) *nzcv = f;
     return r;
+#endif
 }
 
 /** AArch64 `SUBS Wd, Wn, Wm` / `CMP Wn, Wm`: 32-bit subtract setting exact N, Z, C, V flags. */
 static inline uint32_t va64_subs32(uint32_t a, uint32_t b, uint32_t *nzcv) {
+#if defined(__arm__) && !defined(__aarch64__)
+    if (!nzcv) return a - b;
+    uint32_t r, apsr;
+    __asm__("subs %0, %2, %3\n\t"
+            "mrs  %1, apsr"
+            : "=r"(r), "=r"(apsr)
+            : "r"(a), "r"(b)
+            : "cc");
+    *nzcv = apsr & 0xF0000000u;
+    return r;
+#else
     uint32_t r = a - b;
     uint32_t f = 0u;
     if (r >> 31) f |= VA64_FLAG_N;
@@ -75,6 +132,7 @@ static inline uint32_t va64_subs32(uint32_t a, uint32_t b, uint32_t *nzcv) {
     if (((a ^ b) & (a ^ r)) >> 31) f |= VA64_FLAG_V;
     if (nzcv) *nzcv = f;
     return r;
+#endif
 }
 
 /** AArch64 `ROR` / `EXTR` 64-bit helpers. */

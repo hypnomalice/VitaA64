@@ -83,7 +83,8 @@ Va64Result va64_prx_register_thunks(Va64PrxManager *mgr, const Va64FnEntry *entr
     if (!mgr) return VA64_ERR_INVALID_ARG;
     mgr->thunk_table = entries;
     mgr->thunk_count = count;
-    if (++mgr->ic_gen == 0u) mgr->ic_gen = 1u;
+    uint32_t next = __atomic_add_fetch(&mgr->ic_gen, 1u, __ATOMIC_RELEASE);
+    if (next == 0u) __atomic_store_n(&mgr->ic_gen, 1u, __ATOMIC_RELEASE);
     return VA64_OK;
 }
 
@@ -111,7 +112,8 @@ Va64Result va64_prx_bind_table(Va64PrxManager *mgr, uint32_t shard_id,
         if (mgr->shards[i].shard_id == shard_id) {
             mgr->shards[i].fn_table = entries;
             mgr->shards[i].fn_count = count;
-            if (++mgr->ic_gen == 0u) mgr->ic_gen = 1u;
+            uint32_t next = __atomic_add_fetch(&mgr->ic_gen, 1u, __ATOMIC_RELEASE);
+            if (next == 0u) __atomic_store_n(&mgr->ic_gen, 1u, __ATOMIC_RELEASE);
             return VA64_OK;
         }
     }

@@ -83,10 +83,27 @@ int main(void) {
     VA64_CHECK(mgr.stats.loaded_shards == 2u);
     VA64_CHECK(mgr.shards[0].loaded && mgr.shards[1].active_calls == 0u && mgr.shards[2].active_calls == 0u);
 
-    /* Host thunk dispatch (checked before PRX shards, zero shard slot cost) & PC IC reuse */
+    /* Host thunk dispatch (checked before PRX shards, zero shard slot cost) & per-ctx 256-entry IC reuse */
     VA64_CHECK(va64_prx_register_thunks(&mgr, kThunks, 1u) == VA64_OK);
     VA64_CHECK(va64_dispatch_call(&ctx, 0xF00000ull) == VA64_OK && ctx.x[0] == 1093u);
     VA64_CHECK(va64_dispatch_call(&ctx, 0xF00000ull) == VA64_OK && ctx.x[0] == 2093u);
+    /* Pinned shard 0 repeated hits via per-ctx IC bypass active_calls & CallFrame */
+    VA64_CHECK(va64_dispatch_call(&ctx, 0x100000ull) == VA64_OK && ctx.x[0] == 2103u);
+    VA64_CHECK(va64_dispatch_call(&ctx, 0x100000ull) == VA64_OK && ctx.x[0] == 2113u);
+    VA64_CHECK(mgr.shards[0].active_calls == 0u && ctx.call_frame == NULL);
+    /* Unpinned shard repeated hits via lock-free per-ctx IC */
+    VA64_CHECK(va64_dispatch_call(&ctx, 0x200000ull) == VA64_OK && ctx.x[0] == 2133u);
+    VA64_CHECK(va64_dispatch_call(&ctx, 0x200000ull) == VA64_OK && ctx.x[0] == 2153u);
+    VA64_CHECK(mgr.shards[1].active_calls == 0u);
+    /* Monomorphic Va64CallSiteIc latches pinned shard & host thunk, never unpinned */
+    Va64CallSiteIc site_ic = { 0ull, NULL, 0u };
+    va64_call_ic(&ctx, &site_ic, 0x100000ull, 0x1234ull);
+    VA64_CHECK(ctx.x[0] == 2163u && ctx.x[30] == 0x1234ull && site_ic.fn == fn_shard0 && site_ic.gen == mgr.ic_gen);
+    va64_call_ic(&ctx, &site_ic, 0x100000ull, 0x5678ull);
+    VA64_CHECK(ctx.x[0] == 2173u && ctx.x[30] == 0x5678ull);
+    Va64CallSiteIc unpinned_ic = { 0ull, NULL, 0u };
+    va64_call_ic(&ctx, &unpinned_ic, 0x200000ull, 0x9999ull);
+    VA64_CHECK(ctx.x[0] == 2193u && unpinned_ic.gen == 0u);
 
     /* Unwind safety: longjmp out of nested shard 1 -> shard 2 must NOT leak active_calls */
     g_exc_mark = va64_dispatch_mark(&ctx);

@@ -72,6 +72,21 @@ typedef struct {
 
 typedef struct Va64Arena Va64Arena;
 typedef struct Va64PrxManager Va64PrxManager;
+typedef struct Va64CpuCtx Va64CpuCtx;
+
+/** Signature of a statically lifted AArch64 guest function compiled for ARMv7/Thumb-2. */
+typedef void (*Va64LiftedFn)(Va64CpuCtx *ctx);
+
+#define VA64_CTX_IC_SIZE 256u /* Per-thread lock-free PC inline cache (power of 2) */
+
+typedef struct {
+    uint64_t     guest_pc;
+    Va64LiftedFn fn;
+    void        *shard;  /* Va64ShardDesc* (NULL for host thunks) */
+    uint32_t     gen;    /* Valid iff gen == mgr->ic_gen */
+    uint8_t      pinned; /* Non-zero for host thunks and pinned shards (bypass lock/frame) */
+    uint8_t      _pad[3];
+} Va64CtxIcEntry;
 
 /** Stack-allocated frame linked onto Va64CpuCtx::call_frame for unwind-safe PRX active_calls. */
 typedef struct Va64CallFrame {
@@ -83,7 +98,7 @@ typedef struct Va64CallFrame {
 /* Complete AArch64 thread execution context (one per thread; zero-init safe).
  * Hot fields (nzcv, tlb_gen, sp, arena, prx, stack window, x[0..7]) are packed into
  * offsets 0..103 on 32-bit ARMv7 so lifted Thumb-2 code uses 16-bit immediate offsets. */
-typedef struct {
+struct Va64CpuCtx {
     uint32_t        nzcv;       /* PSTATE flags in bits [31:28] (offset 0) */
     uint32_t        tlb_gen;    /* Synced against arena->tlb_gen (0 forces initial flush) */
     uint64_t        sp;         /* SP_EL0 (offset 8) */
@@ -105,13 +120,17 @@ typedef struct {
     uint64_t        excl_val;
     uint64_t        excl_val2;
     Va64CallFrame  *call_frame; /* Head of active PRX dispatch call frames for unwind safety */
+    /* Flat-bias fast path for primary contiguous guest region [flat_guest_lo, flat_guest_hi) */
+    uint64_t        flat_guest_lo;
+    uint64_t        flat_guest_hi;
+    uintptr_t       flat_bias;  /* (uintptr_t)host_base - (uintptr_t)flat_guest_lo */
+    Va64PrxManager *ic_mgr;     /* Owning PRX manager for ctx->ic[] validation */
     Va64Vec128      v[32];      /* V0..V31 128-bit ASIMD registers */
     /* Per-thread lock-free 4 KiB software TLB (invalidated lazily via tlb_gen) */
     Va64TlbEntry    tlb[VA64_TLB_ENTRIES];
-} Va64CpuCtx;
-
-/** Signature of a statically lifted AArch64 guest function compiled for ARMv7/Thumb-2. */
-typedef void (*Va64LiftedFn)(Va64CpuCtx *ctx);
+    /* Per-thread lock-free 256-entry indirect/cross-shard call IC (validated via prx->ic_gen) */
+    Va64CtxIcEntry  ic[VA64_CTX_IC_SIZE];
+};
 
 #ifdef __cplusplus
 }
