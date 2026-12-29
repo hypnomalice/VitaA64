@@ -165,20 +165,136 @@ def build_test_funcs():
         enc_ret(),
     ]
 
+    # fn6: atomic_inc32(x0=addr) -> LDXR W1, [X0]; ADD W1, W1, #1; STXR W2, W1, [X0]; CBNZ W2, -3; RET
+    atomic_insns = [
+        0x885F7C01,  # ldxr w1, [x0]
+        0x11000421,  # add  w1, w1, #1
+        0x88027C01,  # stxr w2, w1, [x0]
+        0x35FFFFA2,  # cbnz w2, -3 (back to ldxr)
+        0xAA0103E0,  # mov  x0, x1
+        enc_ret(),
+    ]
+
+    # fn7: jump_table_switch(w0=idx) -> 0->100, 1->200, 2->300, default->999
+    # In-function relative byte/word table at offset +11*4 (44 bytes from start)
+    # 0: cmp w0, #2          (7100081f)
+    # 1: b.hi +8 -> insn 9   (54000108)
+    # 2: adr x9, +36 (insn11)(10000129)
+    # 3: ldrsw x8, [x9, w0, uxtw #2] (b8a05928 -> Rm=0, opt=2(UXTW), S=1 -> (2<<13)|(1<<12)=0x5000, +0x800=0x5800)
+    # 4: add x8, x9, x8      (8b080128)
+    # 5: br  x8              (d61f0100)
+    # 6: movz x0, #100; ret  (d2800c80, d65f03c0 -> wait 6 & 7)
+    # Let's pack cleanly:
+    # 0: cmp w0, #2
+    # 1: b.hi +9 (insn 10: default)
+    # 2: adr x9, +40 (insn 12: table)
+    # 3: ldrsw x8, [x9, w0, uxtw #2]
+    # 4: add x8, x8, x9
+    # 5: br x8
+    # 6: movz x0, #100
+    # 7: ret
+    # 8: movz x0, #200
+    # 9: ret
+    # 10: movz x0, #999
+    # 11: ret
+    # 12: table[0] = -24 (insn 6 - insn 12), table[1] = -16 (insn 8 - insn 12), table[2] = -24 (insn 6)
+    jt_insns = [
+        0x7100081F,  # 0: cmp w0, #2
+        0x54000128,  # 1: b.hi +9 (-> insn 10)
+        0x10000149,  # 2: adr x9, +40 (-> insn 12, imm=40: immhi=10<<5=0x140, immlo=0)
+        0xB8A05928,  # 3: ldrsw x8, [x9, w0, uxtw #2]
+        0x8B090108,  # 4: add x8, x8, x9
+        0xD61F0100,  # 5: br x8
+        enc_movz_x(0, 100),  # 6
+        enc_ret(),           # 7
+        enc_movz_x(0, 200),  # 8
+        enc_ret(),           # 9
+        enc_movz_x(0, 999),  # 10 (default)
+        enc_ret(),           # 11
+        (-24) & 0xFFFFFFFF,  # 12: table[0] -> insn 6
+        (-16) & 0xFFFFFFFF,  # 13: table[1] -> insn 8
+        (-24) & 0xFFFFFFFF,  # 14: table[2] -> insn 6
+    ]
+
+    # fn8: audit_fixes -> exercises every lifted ISA fix in one compiled & executed function:
+    # - SSHR.4S (sh=32, immh=4, immb=0 -> 0x4F200400): v1 = sshr(v0, #32)
+    # - USHR.4S (sh=32, op=1 -> 0x6F200400): v2 = ushr(v0, #32)
+    # - SSRA.4S (sh=32 -> 0x4F201400): v3 = ssra(v3, v0, #32)
+    # - SHRN.4H (esize=16, immh=2, immb=4 -> sh=12 -> 0x0F148400): v4 = shrn(v0, #12)
+    # - SSHLL.4S (esize=16, immh=2, immb=1 -> sh=1 -> 0x0F11A400): v5 = sshll(v4, #1)
+    # - SMOV X6, V0.S[0] (Q=1, imm5=0x04, imm4=0x5 -> 0x4E042C06)
+    # - CMGT.4S v7, v0, v6 (Q=1, u=0, size=2, opc=0x06 -> 0x4EA63407)
+    # - SMAX.4S v8, v0, v6 (Q=1, u=0, size=2, opc=0x0C -> 0x4EA66408)
+    # - SSHL.4S v9, v0, v10 (Q=1, u=0, size=2, opc=0x08 -> 0x4EAA4409)
+    # - ABS.4S  v11, v0 (Q=1, u=0, size=2, opc=0x0B -> 0x4EA0B80B)
+    # - NEG.4S  v12, v0 (Q=1, u=1, size=2, opc=0x0B -> 0x6EA0B80C)
+    # - ORR.4S  v13, #0x55 (Q=1, op=0, cmode=1, imm8=0x55 -> abc=2, defgh=0x15 -> 0x4F0216AD)
+    # - FMAXV   s14, v15.4s (Q=1, u=0, size=2, opc=0x0F -> 0x4EB0F9EE)
+    # - FABS    s16, s16 (ftype=0, opc=1 -> 0x1E20C210; must zero upper 96 bits!)
+    # - FCVTNS  w1, s17 (sf=0, ftype=0, rmode=0, opc=0 -> 0x1E200221)
+    # - CLZ     w2, w2  (sf=0, op=4 -> 0x5AC01042)
+    # - CLS     w3, w3  (sf=0, op=5 -> 0x5AC01463)
+    # - CLS     x4, x4  (sf=1, op=5 -> 0xDAC01484)
+    # - SDIV    w5, w5, w7 (sf=0, op2=3 -> 0x1AC70CA5)
+    # - MRS     x8, CNTVCT_EL0 (0xD53BE048)
+    audit_insns = [
+        0x4F200401,  # sshr v1.4s, v0.4s, #32
+        0x6F200402,  # ushr v2.4s, v0.4s, #32
+        0x4F201403,  # ssra v3.4s, v0.4s, #32
+        0x0F148404,  # shrn v4.4h, v0.4s, #12
+        0x0F11A485,  # sshll v5.4s, v4.4h, #1
+        0x4E042C06,  # smov x6, v0.s[0]
+        0x4EA63407,  # cmgt v7.4s, v0.4s, v6.4s
+        0x4EA66408,  # smax v8.4s, v0.4s, v6.4s
+        0x4EAA4409,  # sshl v9.4s, v0.4s, v10.4s
+        0x4EA0B80B,  # abs  v11.4s, v0.4s
+        0x6EA0B80C,  # neg  v12.4s, v0.4s
+        0x4F0216AD,  # orr  v13.4s, #0x55
+        0x4EB0F9EE,  # fmaxv s14, v15.4s
+        0x1E20C210,  # fabs s16, s16
+        0x1E200221,  # fcvtns w1, s17
+        0x5AC01042,  # clz w2, w2
+        0x5AC01463,  # cls w3, w3
+        0xDAC01484,  # cls x4, x4
+        0x1AC70CA5,  # sdiv w5, w5, w7
+        0xD53BE048,  # mrs x8, cntvct_el0
+        enc_ret(),
+    ]
+
     return [
         ("va64_test_fact", 0x0000000100001000, struct.pack(f"<{len(fact_insns)}I", *fact_insns)),
         ("va64_test_stack", 0x0000000100002000, struct.pack(f"<{len(stack_insns)}I", *stack_insns)),
         ("va64_test_neon", 0x0000000100003000, struct.pack(f"<{len(neon_insns)}I", *neon_insns)),
         ("va64_test_fp_mem", 0x0000000100004000, struct.pack(f"<{len(fp_mem_insns)}I", *fp_mem_insns)),
         ("va64_test_simd_ext", 0x0000000100005000, struct.pack(f"<{len(simd_ext_insns)}I", *simd_ext_insns)),
+        ("va64_test_atomic", 0x0000000100006000, struct.pack(f"<{len(atomic_insns)}I", *atomic_insns)),
+        ("va64_test_switch", 0x0000000100007000, struct.pack(f"<{len(jt_insns)}I", *jt_insns)),
+        ("va64_test_audit_fixes", 0x0000000100008000, struct.pack(f"<{len(audit_insns)}I", *audit_insns)),
     ]
 
 
 def main() -> int:
+    # Verify tightened masks reject non-matching opcodes (LD3R sbit=1, MTE ADDG bit23=1)
+    assert va64_lift.lift_simd(0x4D40D800) is None, "LD3R (sbit=1) must not decode as LD1R!"
+    _, addg_ok = va64_lift.lift_insn(0x1000, 0x91800000, 0x1000, 0x1010, {}, set())
+    assert not addg_ok, "MTE ADDG (bit 23=1) must not decode as ADD (imm)!"
+
+    # Verify va64_shard_plan computes max(va + size) for overlapping/nested symbols
+    import va64_shard_plan  # noqa: E402
+    plan = va64_shard_plan.plan_shards(
+        [{"va": "0x1000", "size": 0x400, "name": "outer"},
+         {"va": "0x1100", "size": 0x20, "name": "inner"}],
+        max_shard_bytes=1024 * 1024, thumb_expansion=4.0,
+    )
+    assert int(plan[0]["va_end"], 0) == 0x1400, f"Expected va_end=0x1400, got {plan[0]['va_end']}"
+
     funcs = build_test_funcs()
     c_src, stats = va64_lift.emit_translation_unit(funcs, "test_shard")
-    assert stats["functions"] == 5
-    assert stats["supported_insns"] == stats["total_insns"], f"Unsupported insn in {stats}"
+    assert stats["functions"] == 8
+    # fn7 embeds 3 raw jump-table data words; all other instructions must be 100% supported
+    assert stats["supported_insns"] == stats["total_insns"] - 3, f"Unexpected unsupported insns: {stats}"
+    assert "switch (ctx->pc)" in c_src, "Jump-table BR Xn was not recovered as switch!"
+    assert "va64_mem_ldxr" in c_src and "va64_mem_stxr" in c_src, "LDXR/STXR not lowered to real atomics!"
 
     harness = r'''
 #include <vitaa64/vitaa64.h>
@@ -192,6 +308,9 @@ extern void va64_test_stack(Va64CpuCtx *ctx);
 extern void va64_test_neon(Va64CpuCtx *ctx);
 extern void va64_test_fp_mem(Va64CpuCtx *ctx);
 extern void va64_test_simd_ext(Va64CpuCtx *ctx);
+extern void va64_test_atomic(Va64CpuCtx *ctx);
+extern void va64_test_switch(Va64CpuCtx *ctx);
+extern void va64_test_audit_fixes(Va64CpuCtx *ctx);
 extern const Va64FnEntry test_shard_dispatch[];
 extern const uint32_t test_shard_dispatch_count;
 
@@ -265,8 +384,69 @@ int main(void) {
         }
     }
 
-    if (test_shard_dispatch_count != 5u) return 5;
-    printf("[PASS] test_va64_lift (lifted AArch64 fact/stack/NEON/FP-mem/ZIP1-elem executed accurately)\n");
+    /* 6. Real LDXR/STXR CAS atomic increment + failure detection when memory changes */
+    uint64_t cell_va = 0x0000007F00000100ull;
+    va64_mem_st32(&ctx, 41u, cell_va);
+    ctx.x[0] = cell_va;
+    va64_test_atomic(&ctx);
+    if (ctx.x[0] != 42ull || va64_mem_ld32(&ctx, cell_va) != 42u) {
+        fprintf(stderr, "atomic inc mismatch: x0=%llu mem=%u\n",
+                (unsigned long long)ctx.x[0], va64_mem_ld32(&ctx, cell_va));
+        return 8;
+    }
+    /* Verify STXR fails (returns 1) if another thread mutates memory after LDXR */
+    (void)va64_mem_ldxr(&ctx, 4u, cell_va);
+    va64_mem_st32(&ctx, 99u, cell_va);
+    if (va64_mem_stxr(&ctx, 4u, cell_va, 43u) != 1u || va64_mem_ld32(&ctx, cell_va) != 99u) {
+        fprintf(stderr, "atomic STXR failed to detect contention!\n");
+        return 9;
+    }
+
+    /* 7. Jump-table BR Xn switch recovery (maps table bytes into guest arena) */
+    uint32_t jt_raw[15] = { 0,0,0,0,0,0,0,0,0,0,0,0, (uint32_t)-24, (uint32_t)-16, (uint32_t)-24 };
+    va64_arena_map(&arena, 0x0000000100007000ull, jt_raw, sizeof(jt_raw), 1u);
+    ctx.x[0] = 0u; va64_test_switch(&ctx); if (ctx.x[0] != 100ull) return 10;
+    ctx.x[0] = 1u; va64_test_switch(&ctx); if (ctx.x[0] != 200ull) return 11;
+    ctx.x[0] = 2u; va64_test_switch(&ctx); if (ctx.x[0] != 100ull) return 12;
+    ctx.x[0] = 5u; va64_test_switch(&ctx); if (ctx.x[0] != 999ull) return 13;
+
+    /* 8. Audit ISA fixes (signed SIMD .s*, sh==esize, SHRN, SSHLL, ORR imm, FMAXV, FABS zero-hi,
+     * FCVTNS ties-to-even, CLZ Wd, CLS Wd/Xd, SDIV INT_MIN/-1, CNTVCT) */
+    ctx.v[0].s32[0] = INT32_MIN; ctx.v[0].s32[1] = -8; ctx.v[0].s32[2] = 0x00004000; ctx.v[0].s32[3] = 7;
+    ctx.v[3].s32[0] = 10; ctx.v[3].s32[1] = 10; ctx.v[3].s32[2] = 10; ctx.v[3].s32[3] = 10;
+    ctx.v[6].s32[0] = -10; ctx.v[6].s32[1] = -10; ctx.v[6].s32[2] = 0; ctx.v[6].s32[3] = 10;
+    ctx.v[10].s32[0] = 0; ctx.v[10].s32[1] = -40; ctx.v[10].s32[2] = 2; ctx.v[10].s32[3] = 1;
+    ctx.v[13].u64[0] = 0x000000AA000000AAull; ctx.v[13].u64[1] = 0x000000AA000000AAull;
+    ctx.v[15].f32[0] = -5.0f; ctx.v[15].f32[1] = 42.5f; ctx.v[15].f32[2] = 3.0f; ctx.v[15].f32[3] = 1.0f;
+    ctx.v[16].u64[0] = 0xDEADBEEF00000000ull; ctx.v[16].u64[1] = 0xCAFEBABE12345678ull; ctx.v[16].f32[0] = -9.5f;
+    ctx.v[17].f32[0] = 2.5f; /* ties-to-even -> 2 */
+    ctx.x[2] = 0ull; /* clz w2 -> 32 */
+    ctx.x[3] = 0ull; /* cls w3 -> 31 */
+    ctx.x[4] = ~0ull;/* cls x4 -> 63 */
+    ctx.x[5] = (uint32_t)INT32_MIN;
+    ctx.x[7] = (uint32_t)-1;
+    ctx.x[8] = 0ull;
+    va64_test_audit_fixes(&ctx);
+    if (ctx.v[1].s32[0] != -1 || ctx.v[1].s32[3] != 0) return 20;
+    if (ctx.v[2].u64[0] != 0ull || ctx.v[2].u64[1] != 0ull) return 21;
+    if (ctx.v[3].s32[0] != 9 || ctx.v[3].s32[3] != 10) return 22;
+    if (ctx.v[4].u16[2] != 4u || ctx.v[5].s32[2] != 8) return 23;
+    if ((int64_t)ctx.x[6] != (int64_t)INT32_MIN) return 24;
+    if (ctx.v[7].u32[0] != 0u || ctx.v[7].u32[1] != 0xFFFFFFFFu) return 25;
+    if (ctx.v[8].s32[0] != -10 || ctx.v[8].s32[1] != -8 || ctx.v[8].s32[3] != 10) return 26;
+    if (ctx.v[9].s32[1] != -1 || ctx.v[9].s32[3] != 14) return 27;
+    if (ctx.v[11].s32[0] != INT32_MIN || ctx.v[11].s32[1] != 8) return 28;
+    if (ctx.v[12].s32[0] != INT32_MIN || ctx.v[12].s32[1] != 8) return 29;
+    if (ctx.v[13].u32[0] != 0xFFu || ctx.v[13].u32[3] != 0xFFu) return 30;
+    if (fabsf(ctx.v[14].f32[0] - 42.5f) > 1e-5f || ctx.v[14].u64[1] != 0ull) return 31;
+    if (fabsf(ctx.v[16].f32[0] - 9.5f) > 1e-5f || ctx.v[16].u32[1] != 0u || ctx.v[16].u64[1] != 0ull) return 32;
+    if (ctx.x[1] != 2ull) return 33;
+    if (ctx.x[2] != 32ull || ctx.x[3] != 31ull || ctx.x[4] != 63ull) return 34;
+    if ((uint32_t)ctx.x[5] != (uint32_t)INT32_MIN) return 35;
+    if (ctx.x[8] == 0ull) return 36;
+
+    if (test_shard_dispatch_count != 8u) return 5;
+    printf("[PASS] test_va64_lift (fact/stack/NEON/FP-mem/ZIP1/LDXR-STXR-CAS/BR-switch/audit-fixes all verified)\n");
     return 0;
 }
 '''
@@ -286,6 +466,7 @@ int main(void) {
             f"-I{ROOT / 'include'}",
             str(lifted_c), str(main_c),
             str(ROOT / "src" / "va64_arena.c"),
+            str(ROOT / "src" / "va64_mem.c"),
             str(ROOT / "src" / "va64_prx.c"),
             str(ROOT / "src" / "va64_dispatch.c"),
             "-lm", "-o", str(exe),

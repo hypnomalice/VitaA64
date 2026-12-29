@@ -8,7 +8,7 @@ if(NOT VITAA64_HOST_ONLY AND DEFINED ENV{VITASDK} AND NOT DEFINED CMAKE_TOOLCHAI
     set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "VitaSDK toolchain file")
 endif()
 
-project(VitaA64 VERSION 1.0.0 LANGUAGES C)
+project(VitaA64 VERSION 1.1.0 LANGUAGES C)
 
 if(NOT VITAA64_HOST_ONLY AND NOT VITA)
     message(STATUS "VitaSDK toolchain not active; enabling VITAA64_HOST_ONLY=ON")
@@ -17,6 +17,7 @@ endif()
 
 set(VITAA64_SOURCES
     src/va64_arena.c
+    src/va64_mem.c
     src/va64_prx.c
     src/va64_dispatch.c
 )
@@ -42,13 +43,19 @@ if(VITAA64_HOST_ONLY)
     target_compile_definitions(VitaA64 PUBLIC VITAA64_HOST_ONLY=1)
     target_compile_options(VitaA64 PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter)
     target_link_libraries(VitaA64 PUBLIC m)
+    set(VITAA64_PC_LIBS "-lm")
 else()
     target_compile_options(VitaA64 PRIVATE
         -Wall -Wextra -Wno-unused-parameter
         -ffunction-sections -fdata-sections
         -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard
     )
-    target_link_libraries(VitaA64 PUBLIC m)
+    target_link_libraries(VitaA64 PUBLIC
+        m
+        SceKernelThreadMgr_stub
+        SceKernelModulemgr_stub
+    )
+    set(VITAA64_PC_LIBS "-lm -lSceKernelThreadMgr_stub -lSceKernelModulemgr_stub")
 endif()
 
 include(GNUInstallDirs)
@@ -103,4 +110,9 @@ if(VITAA64_HOST_ONLY AND VITAA64_BUILD_TESTS)
         target_compile_options(${t} PRIVATE -Wall -Wextra -Wno-unused-parameter)
         add_test(NAME ${t} COMMAND ${t})
     endforeach()
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        add_test(NAME test_va64_lift
+                 COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_va64_lift.py")
+    endif()
 endif()

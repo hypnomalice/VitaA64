@@ -1,21 +1,48 @@
 /* SPDX-License-Identifier: MIT */
 #include "vitaa64/vitaa64.h"
 #include "va64_test.h"
+#include <setjmp.h>
 #include <string.h>
+
+static jmp_buf g_exc_env;
+static Va64CallFrame *g_exc_mark;
 
 static void fn_shard0(Va64CpuCtx *ctx) { ctx->x[0] += 10u; }
 static void fn_shard1(Va64CpuCtx *ctx) { ctx->x[0] += 20u; }
+static void fn_shard1_nested(Va64CpuCtx *ctx) {
+    ctx->x[0] += 1u;
+    /* While shard 1 is active on call stack, call shard 2 (must NOT evict shard 1!) */
+    va64_dispatch_call(ctx, 0x300000ull);
+    ctx->x[0] += 2u;
+}
 static void fn_shard2(Va64CpuCtx *ctx) { ctx->x[0] += 30u; }
+static void fn_shard2_throw(Va64CpuCtx *ctx) {
+    ctx->exc_pending = 1u;
+    va64_dispatch_unwind(ctx, g_exc_mark);
+    longjmp(g_exc_env, 1);
+}
+static void fn_shard1_call_throw(Va64CpuCtx *ctx) {
+    va64_dispatch_call(ctx, 0x300010ull);
+}
+static void fn_host_thunk(Va64CpuCtx *ctx) { ctx->x[0] += 1000u; }
 
 static const Va64FnEntry kTab0[] = { { 0x100000ull, fn_shard0 } };
-static const Va64FnEntry kTab1[] = { { 0x200000ull, fn_shard1 } };
-static const Va64FnEntry kTab2[] = { { 0x300000ull, fn_shard2 } };
+static const Va64FnEntry kTab1[] = {
+    { 0x200000ull, fn_shard1 },
+    { 0x200010ull, fn_shard1_nested },
+    { 0x200020ull, fn_shard1_call_throw }
+};
+static const Va64FnEntry kTab2[] = {
+    { 0x300000ull, fn_shard2 },
+    { 0x300010ull, fn_shard2_throw }
+};
+static const Va64FnEntry kThunks[] = { { 0xF00000ull, fn_host_thunk } };
 
 static Va64Result mock_load(Va64ShardDesc *s, void *user) {
     (void)user;
     if (s->shard_id == 0u) { s->fn_table = kTab0; s->fn_count = 1u; }
-    else if (s->shard_id == 1u) { s->fn_table = kTab1; s->fn_count = 1u; }
-    else if (s->shard_id == 2u) { s->fn_table = kTab2; s->fn_count = 1u; }
+    else if (s->shard_id == 1u) { s->fn_table = kTab1; s->fn_count = 3u; }
+    else if (s->shard_id == 2u) { s->fn_table = kTab2; s->fn_count = 2u; }
     s->loaded = true;
     return VA64_OK;
 }
@@ -49,7 +76,31 @@ int main(void) {
     VA64_CHECK(mgr.stats.loaded_shards == 2u && mgr.stats.shard_evictions == 1u);
     VA64_CHECK(mgr.shards[0].loaded && !mgr.shards[1].loaded && mgr.shards[2].loaded);
 
+    /* Nested cross-shard call: shard 1 (active) -> shard 2 must NOT evict shard 1 while active,
+     * and must trim back down to max_loaded_shards=2 once shard 1 returns. */
+    VA64_CHECK(va64_dispatch_call(&ctx, 0x200010ull) == VA64_OK && ctx.x[0] == 93u);
+    VA64_CHECK(mgr.stats.eviction_blocked_active >= 1u);
+    VA64_CHECK(mgr.stats.loaded_shards == 2u);
+    VA64_CHECK(mgr.shards[0].loaded && mgr.shards[1].active_calls == 0u && mgr.shards[2].active_calls == 0u);
+
+    /* Host thunk dispatch (checked before PRX shards, zero shard slot cost) & PC IC reuse */
+    VA64_CHECK(va64_prx_register_thunks(&mgr, kThunks, 1u) == VA64_OK);
+    VA64_CHECK(va64_dispatch_call(&ctx, 0xF00000ull) == VA64_OK && ctx.x[0] == 1093u);
+    VA64_CHECK(va64_dispatch_call(&ctx, 0xF00000ull) == VA64_OK && ctx.x[0] == 2093u);
+
+    /* Unwind safety: longjmp out of nested shard 1 -> shard 2 must NOT leak active_calls */
+    g_exc_mark = va64_dispatch_mark(&ctx);
+    if (setjmp(g_exc_env) == 0) {
+        va64_dispatch_call(&ctx, 0x200020ull);
+        VA64_CHECK(false); /* unreachable */
+    }
+    VA64_CHECK(ctx.exc_pending == 1u);
+    VA64_CHECK(ctx.call_frame == g_exc_mark);
+    VA64_CHECK(mgr.shards[1].active_calls == 0u && mgr.shards[2].active_calls == 0u);
+    VA64_CHECK(mgr.stats.loaded_shards <= mgr.max_loaded_shards);
+    ctx.exc_pending = 0u;
+
     va64_prx_shutdown(&mgr);
-    printf("[PASS] test_va64_prx (demand-paged PRX shards, pinned core shard, LRU eviction)\n");
+    printf("[PASS] test_va64_prx (demand-paged PRX shards, active-call unwind safety, PC IC, thunks)\n");
     return 0;
 }

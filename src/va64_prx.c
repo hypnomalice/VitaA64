@@ -11,7 +11,11 @@ static Va64Result default_load_shard(Va64ShardDesc *shard, void *user) {
     if (!shard) return VA64_ERR_INVALID_ARG;
 #ifndef VITAA64_HOST_ONLY
     if (!shard->module_path) return VA64_ERR_INVALID_ARG;
-    SceUID mod = sceKernelLoadStartModule(shard->module_path, 0, NULL, 0, NULL, NULL);
+    Va64ShardBootArg boot;
+    boot.mgr        = shard->owner;
+    boot.shard_id   = shard->shard_id;
+    boot.bind_table = va64_prx_bind_table;
+    SceUID mod = sceKernelLoadStartModule(shard->module_path, sizeof(boot), &boot, 0, NULL, NULL);
     if (mod < 0) return VA64_ERR_PRX_LOAD;
     shard->module_uid = (int32_t)mod;
     shard->loaded = true;
@@ -32,8 +36,10 @@ static void default_unload_shard(Va64ShardDesc *shard, void *user) {
         sceKernelStopUnloadModule(shard->module_uid, 0, NULL, 0, NULL, &status);
     }
 #endif
+    shard->fn_table   = NULL;
+    shard->fn_count   = 0u;
     shard->module_uid = -1;
-    shard->loaded = false;
+    shard->loaded     = false;
 }
 
 void va64_prx_init(Va64PrxManager *mgr, uint32_t max_loaded_shards, const Va64PrxHooks *hooks) {
@@ -45,6 +51,13 @@ void va64_prx_init(Va64PrxManager *mgr, uint32_t max_loaded_shards, const Va64Pr
     }
     if (!mgr->hooks.load_shard)   mgr->hooks.load_shard   = default_load_shard;
     if (!mgr->hooks.unload_shard) mgr->hooks.unload_shard = default_unload_shard;
+    mgr->ic_gen = 1u;
+#ifndef VITAA64_HOST_ONLY
+    if (sceKernelCreateLwMutex(&mgr->lock, "va64_prx",
+                               SCE_KERNEL_MUTEX_ATTR_RECURSIVE, 0, NULL) >= 0) {
+        mgr->lock_init = true;
+    }
+#endif
 }
 
 void va64_prx_shutdown(Va64PrxManager *mgr) {
@@ -52,9 +65,26 @@ void va64_prx_shutdown(Va64PrxManager *mgr) {
     for (uint32_t i = 0; i < mgr->shard_count; ++i) {
         if (mgr->shards[i].loaded) {
             mgr->hooks.unload_shard(&mgr->shards[i], mgr->hooks.user);
+            mgr->shards[i].fn_table = NULL;
+            mgr->shards[i].fn_count = 0u;
+            mgr->shards[i].loaded   = false;
         }
     }
+#ifndef VITAA64_HOST_ONLY
+    if (mgr->lock_init) {
+        sceKernelDeleteLwMutex(&mgr->lock);
+        mgr->lock_init = false;
+    }
+#endif
     memset(mgr, 0, sizeof(*mgr));
+}
+
+Va64Result va64_prx_register_thunks(Va64PrxManager *mgr, const Va64FnEntry *entries, uint32_t count) {
+    if (!mgr) return VA64_ERR_INVALID_ARG;
+    mgr->thunk_table = entries;
+    mgr->thunk_count = count;
+    if (++mgr->ic_gen == 0u) mgr->ic_gen = 1u;
+    return VA64_OK;
 }
 
 Va64Result va64_prx_register_shard(Va64PrxManager *mgr, uint32_t shard_id,
@@ -70,6 +100,7 @@ Va64Result va64_prx_register_shard(Va64PrxManager *mgr, uint32_t shard_id,
     s->module_path = module_path;
     s->pinned      = pinned;
     s->module_uid  = -1;
+    s->owner       = mgr;
     return VA64_OK;
 }
 
@@ -80,6 +111,7 @@ Va64Result va64_prx_bind_table(Va64PrxManager *mgr, uint32_t shard_id,
         if (mgr->shards[i].shard_id == shard_id) {
             mgr->shards[i].fn_table = entries;
             mgr->shards[i].fn_count = count;
+            if (++mgr->ic_gen == 0u) mgr->ic_gen = 1u;
             return VA64_OK;
         }
     }

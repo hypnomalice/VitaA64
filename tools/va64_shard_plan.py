@@ -22,8 +22,7 @@ def plan_shards(symbols: list[dict], max_shard_bytes: int, thumb_expansion: floa
         est = int(sz * thumb_expansion)
         if cur and cur_est + est > max_shard_bytes:
             va_s = int(cur[0]["va"], 0) if isinstance(cur[0]["va"], str) else int(cur[0]["va"])
-            last = cur[-1]
-            va_e = (int(last["va"], 0) if isinstance(last["va"], str) else int(last["va"])) + int(last["size"])
+            va_e = max((int(s["va"], 0) if isinstance(s["va"], str) else int(s["va"])) + int(s["size"]) for s in cur)
             shards.append({
                 "shard_id": len(shards),
                 "va_start": f"0x{va_s:016x}",
@@ -37,8 +36,7 @@ def plan_shards(symbols: list[dict], max_shard_bytes: int, thumb_expansion: floa
         cur_est += est
     if cur:
         va_s = int(cur[0]["va"], 0) if isinstance(cur[0]["va"], str) else int(cur[0]["va"])
-        last = cur[-1]
-        va_e = (int(last["va"], 0) if isinstance(last["va"], str) else int(last["va"])) + int(last["size"])
+        va_e = max((int(s["va"], 0) if isinstance(s["va"], str) else int(s["va"])) + int(s["size"]) for s in cur)
         shards.append({
             "shard_id": len(shards),
             "va_start": f"0x{va_s:016x}",

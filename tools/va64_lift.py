@@ -124,47 +124,48 @@ def apply_extend(reg: int, option: int, shift: int, sf: int) -> str:
 
 
 def emit_mem_op(size: int, vbit: int, opc: int, rt: int, ea: str) -> Optional[str]:
-    """Emit a single load/store statement for GPR or FP/SIMD given effective address `ea`."""
+    """Emit a single compact out-of-line load/store statement for GPR or FP/SIMD."""
     if not vbit:
         if opc == 0:  # STR/STRH/STRB
-            st_fn = ("va64_st8", "va64_st16", "va64_st32", "va64_st64")[size]
-            cast = ("(uint8_t)", "(uint16_t)", "(uint32_t)", "(uint64_t)")[size]
-            return f"{st_fn}(ctx->arena, {ea}, {cast}{r_read(rt, False, 1 if size == 3 else 0)});"
+            if size == 3:
+                return f"va64_mem_st64_r(ctx, {rt}u, {ea});"
+            st_fn = ("va64_mem_st8", "va64_mem_st16", "va64_mem_st32")[size]
+            return f"{st_fn}(ctx, {r_read(rt, False, 0)}, {ea});"
         if opc == 1:  # LDR/LDRH/LDRB
-            ld_fn = ("va64_ld8", "va64_ld16", "va64_ld32", "va64_ld64")[size]
-            return r_write(rt, f"{ld_fn}(ctx->arena, {ea})", False, 1 if size == 3 else 0)
+            ld_fn = ("va64_mem_ld8", "va64_mem_ld16", "va64_mem_ld32", "va64_mem_ld64")[size]
+            return r_write(rt, f"{ld_fn}(ctx, {ea})", False, 1 if size == 3 else 0)
         if opc in (2, 3):  # LDRSB / LDRSH / LDRSW / PRFM
             if size == 3 and opc == 2:
                 return "/* prfm */"
             if size == 2 and opc == 2:
-                return r_write(rt, f"(uint64_t)(int64_t)va64_lds32(ctx->arena, {ea})", False, 1)
+                return r_write(rt, f"(uint64_t)va64_mem_lds32(ctx, {ea})", False, 1)
             if size in (0, 1):
                 sf = 1 if opc == 2 else 0
-                ld_fn = "va64_lds8" if size == 0 else "va64_lds16"
-                cast = "(uint64_t)(int64_t)" if sf else "(uint32_t)(int32_t)"
-                return r_write(rt, f"{cast}{ld_fn}(ctx->arena, {ea})", False, sf)
+                ld_fn = "va64_mem_lds8" if size == 0 else "va64_mem_lds16"
+                cast = "(uint64_t)" if sf else "(uint32_t)"
+                return r_write(rt, f"{cast}{ld_fn}(ctx, {ea})", False, sf)
         return None
     else:
         if size == 0 and opc in (0, 1):  # 8-bit B
             if opc == 0:
-                return f"va64_st8(ctx->arena, {ea}, ctx->v[{rt}].u8[0]);"
-            return f"ctx->v[{rt}].u64[0] = va64_ld8(ctx->arena, {ea}); ctx->v[{rt}].u64[1] = 0ull;"
+                return f"va64_mem_st8(ctx, ctx->v[{rt}].u8[0], {ea});"
+            return f"ctx->v[{rt}].u64[0] = va64_mem_ld8(ctx, {ea}); ctx->v[{rt}].u64[1] = 0ull;"
         if size == 1 and opc in (0, 1):  # 16-bit H
             if opc == 0:
-                return f"va64_st16(ctx->arena, {ea}, ctx->v[{rt}].u16[0]);"
-            return f"ctx->v[{rt}].u64[0] = va64_ld16(ctx->arena, {ea}); ctx->v[{rt}].u64[1] = 0ull;"
+                return f"va64_mem_st16(ctx, ctx->v[{rt}].u16[0], {ea});"
+            return f"ctx->v[{rt}].u64[0] = va64_mem_ld16(ctx, {ea}); ctx->v[{rt}].u64[1] = 0ull;"
         if size == 2 and opc in (0, 1):  # 32-bit S
             if opc == 0:
-                return f"va64_stf32(ctx->arena, {ea}, ctx->v[{rt}].f32[0]);"
-            return f"ctx->v[{rt}].u64[0] = 0ull; ctx->v[{rt}].u64[1] = 0ull; ctx->v[{rt}].f32[0] = va64_ldf32(ctx->arena, {ea});"
+                return f"va64_mem_stf32(ctx, ctx->v[{rt}].f32[0], {ea});"
+            return f"ctx->v[{rt}].u64[0] = (uint64_t)va64_mem_ld32(ctx, {ea}); ctx->v[{rt}].u64[1] = 0ull;"
         if size == 3 and opc in (0, 1):  # 64-bit D
             if opc == 0:
-                return f"va64_stf64(ctx->arena, {ea}, ctx->v[{rt}].f64[0]);"
-            return f"ctx->v[{rt}].u64[1] = 0ull; ctx->v[{rt}].f64[0] = va64_ldf64(ctx->arena, {ea});"
+                return f"va64_mem_st64(ctx, {ea}, ctx->v[{rt}].u64[0]);"
+            return f"ctx->v[{rt}].u64[0] = va64_mem_ld64(ctx, {ea}); ctx->v[{rt}].u64[1] = 0ull;"
         if size == 0 and opc in (2, 3):  # 128-bit Q
             if opc == 2:
-                return f"va64_st128(ctx->arena, {ea}, ctx->v[{rt}]);"
-            return f"ctx->v[{rt}] = va64_ld128(ctx->arena, {ea});"
+                return f"va64_mem_st128_v(ctx, {rt}u, {ea});"
+            return f"va64_mem_ld128_v(ctx, {rt}u, {ea});"
         return None
 
 
@@ -191,14 +192,14 @@ def lift_simd(insn: int) -> Optional[List[str]]:
                 reg = (rt + k) & 31
                 if is_load:
                     if q:
-                        out.append(f"  ctx->v[{reg}] = va64_ld128(ctx->arena, _ea + {k * 16}u);")
+                        out.append(f"  va64_mem_ld128_v(ctx, {reg}u, _ea + {k * 16}u);")
                     else:
-                        out.append(f"  ctx->v[{reg}].u64[0] = va64_ld64(ctx->arena, _ea + {k * 8}u); ctx->v[{reg}].u64[1] = 0ull;")
+                        out.append(f"  ctx->v[{reg}].u64[0] = va64_mem_ld64(ctx, _ea + {k * 8}u); ctx->v[{reg}].u64[1] = 0ull;")
                 else:
                     if q:
-                        out.append(f"  va64_st128(ctx->arena, _ea + {k * 16}u, ctx->v[{reg}]);")
+                        out.append(f"  va64_mem_st128_v(ctx, {reg}u, _ea + {k * 16}u);")
                     else:
-                        out.append(f"  va64_st64(ctx->arena, _ea + {k * 8}u, ctx->v[{reg}].u64[0]);")
+                        out.append(f"  va64_mem_st64(ctx, _ea + {k * 8}u, ctx->v[{reg}].u64[0]);")
             if is_post:
                 step = f"{nregs * rbytes}u" if rm == 31 else r_read(rm, False, 1)
                 out.append(f"  {r_write(rn, f'(_ea + {step})', True, 1)}")
@@ -218,22 +219,25 @@ def lift_simd(insn: int) -> Optional[List[str]]:
         rn = (insn >> 5) & 0x1F
         rt = insn & 0x1F
         base = r_read(rn, True, 1)
-        # LD1R (opcode == 6, is_load == 1, rbit == 0)
-        if is_load and rbit == 0 and opcode == 6:
+        # LD1R (opcode == 6, is_load == 1, rbit == 0, sbit == 0; sbit == 1 is LD3R)
+        if is_load and rbit == 0 and opcode == 6 and sbit == 0:
             if size == 0:
-                val = "va64_ld8(ctx->arena, _ea)"
+                val = "va64_mem_ld8(ctx, _ea)"
                 step_b = 1
-                body = f"uint8_t _v = {val}; for (int _i = 0; _i < {16 if q else 8}; ++_i) ctx->v[{rt}].u8[_i] = _v;" + (f" ctx->v[{rt}].u64[1] = 0ull;" if not q else "")
+                body = (f"ctx->v[{rt}] = va64_simd_dup_u8({val});" if q else
+                        f"uint8_t _v = {val}; for (int _i = 0; _i < 8; ++_i) ctx->v[{rt}].u8[_i] = _v; ctx->v[{rt}].u64[1] = 0ull;")
             elif size == 1:
-                val = "va64_ld16(ctx->arena, _ea)"
+                val = "va64_mem_ld16(ctx, _ea)"
                 step_b = 2
-                body = f"uint16_t _v = {val}; for (int _i = 0; _i < {8 if q else 4}; ++_i) ctx->v[{rt}].u16[_i] = _v;" + (f" ctx->v[{rt}].u64[1] = 0ull;" if not q else "")
+                body = (f"ctx->v[{rt}] = va64_simd_dup_u16({val});" if q else
+                        f"uint16_t _v = {val}; for (int _i = 0; _i < 4; ++_i) ctx->v[{rt}].u16[_i] = _v; ctx->v[{rt}].u64[1] = 0ull;")
             elif size == 2:
-                val = "va64_ld32(ctx->arena, _ea)"
+                val = "va64_mem_ld32(ctx, _ea)"
                 step_b = 4
-                body = f"uint32_t _v = {val}; for (int _i = 0; _i < {4 if q else 2}; ++_i) ctx->v[{rt}].u32[_i] = _v;" + (f" ctx->v[{rt}].u64[1] = 0ull;" if not q else "")
+                body = (f"ctx->v[{rt}] = va64_simd_dup_u32({val});" if q else
+                        f"uint32_t _v = {val}; ctx->v[{rt}].u32[0] = _v; ctx->v[{rt}].u32[1] = _v; ctx->v[{rt}].u64[1] = 0ull;")
             else:
-                val = "va64_ld64(ctx->arena, _ea)"
+                val = "va64_mem_ld64(ctx, _ea)"
                 step_b = 8
                 body = f"uint64_t _v = {val}; ctx->v[{rt}].u64[0] = _v; ctx->v[{rt}].u64[1] = { '_v' if q else '0ull' };"
             wb = ""
@@ -245,20 +249,20 @@ def lift_simd(insn: int) -> Optional[List[str]]:
         if rbit == 0 and opcode in (0, 2, 4):
             if opcode == 0:  # 8-bit lane
                 idx = (q << 3) | (sbit << 2) | size
-                op_s = f"ctx->v[{rt}].u8[{idx}] = va64_ld8(ctx->arena, _ea);" if is_load else f"va64_st8(ctx->arena, _ea, ctx->v[{rt}].u8[{idx}]);"
+                op_s = f"ctx->v[{rt}].u8[{idx}] = va64_mem_ld8(ctx, _ea);" if is_load else f"va64_mem_st8(ctx, ctx->v[{rt}].u8[{idx}], _ea);"
                 step_b = 1
             elif opcode == 2 and (size & 1) == 0:  # 16-bit lane
                 idx = (q << 2) | (sbit << 1) | (size >> 1)
-                op_s = f"ctx->v[{rt}].u16[{idx}] = va64_ld16(ctx->arena, _ea);" if is_load else f"va64_st16(ctx->arena, _ea, ctx->v[{rt}].u16[{idx}]);"
+                op_s = f"ctx->v[{rt}].u16[{idx}] = va64_mem_ld16(ctx, _ea);" if is_load else f"va64_mem_st16(ctx, ctx->v[{rt}].u16[{idx}], _ea);"
                 step_b = 2
             elif opcode == 4 and (size & 1) == 0:
                 if (size & 2) == 0:  # 32-bit lane
                     idx = (q << 1) | sbit
-                    op_s = f"ctx->v[{rt}].u32[{idx}] = va64_ld32(ctx->arena, _ea);" if is_load else f"va64_st32(ctx->arena, _ea, ctx->v[{rt}].u32[{idx}]);"
+                    op_s = f"ctx->v[{rt}].u32[{idx}] = va64_mem_ld32(ctx, _ea);" if is_load else f"va64_mem_st32(ctx, ctx->v[{rt}].u32[{idx}], _ea);"
                     step_b = 4
                 else:  # 64-bit lane
                     idx = q
-                    op_s = f"ctx->v[{rt}].u64[{idx}] = va64_ld64(ctx->arena, _ea);" if is_load else f"va64_st64(ctx->arena, _ea, ctx->v[{rt}].u64[{idx}]);"
+                    op_s = f"ctx->v[{rt}].u64[{idx}] = va64_mem_ld64(ctx, _ea);" if is_load else f"va64_mem_st64(ctx, _ea, ctx->v[{rt}].u64[{idx}]);"
                     step_b = 8
             else:
                 op_s = None
@@ -302,7 +306,7 @@ def lift_simd(insn: int) -> Optional[List[str]]:
                 byte_rep = 0x0101010101010101 * imm8
                 hi = f"0x{byte_rep:016x}ull" if q else "0ull"
                 return [f"ctx->v[{rd}].u64[0] = 0x{byte_rep:016x}ull; ctx->v[{rd}].u64[1] = {hi};"]
-            if (cmode & 0x9) == 0x0:  # 32-bit MOVI / MVNI / ORR / BIC
+            if (cmode & 0x8) == 0x0:  # 32-bit MOVI / MVNI / ORR / BIC
                 sh = ((cmode >> 1) & 3) * 8
                 v32 = (imm8 << sh) & 0xFFFFFFFF
                 if op == 1 and (cmode & 1) == 0:
@@ -345,46 +349,57 @@ def lift_simd(insn: int) -> Optional[List[str]]:
             rd = insn & 0x1F
             immhb = (immh << 3) | immb
             if immh >= 8:
-                esize, fld, sfld = 64, "u64", "i64"
+                esize, fld, sfld, utype = 64, "u64", "s64", "uint64_t"
             elif immh >= 4:
-                esize, fld, sfld = 32, "u32", "i32"
+                esize, fld, sfld, utype = 32, "u32", "s32", "uint32_t"
             elif immh >= 2:
-                esize, fld, sfld = 16, "u16", "i16"
+                esize, fld, sfld, utype = 16, "u16", "s16", "uint16_t"
             else:
-                esize, fld, sfld = 8, "u8", "i8"
+                esize, fld, sfld, utype = 8, "u8", "s8", "uint8_t"
             lanes = (128 if q else 64) // esize
             clr = "" if q else f" ctx->v[{rd}].u64[1] = 0ull;"
             if opcode == 0x00:  # SSHR (op=0) / USHR (op=1)
                 sh = (2 * esize) - immhb
                 if op == 0:
+                    if sh >= esize:
+                        return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{sfld}[_i] = (_s.{sfld}[_i] < 0) ? -1 : 0;{clr} }}"]
                     return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{sfld}[_i] = _s.{sfld}[_i] >> {sh}u;{clr} }}"]
+                if sh >= esize:
+                    return [f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull;"]
                 return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = _s.{fld}[_i] >> {sh}u;{clr} }}"]
             if opcode == 0x0A and op == 0:  # SHL
                 sh = immhb - esize
-                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = _s.{fld}[_i] << {sh}u;{clr} }}"]
+                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = ({utype})(_s.{fld}[_i] << {sh}u);{clr} }}"]
             if opcode == 0x0A and op == 1:  # SLI
                 sh = immhb - esize
                 mask = ((1 << sh) - 1) if sh < 64 else 0
-                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = (ctx->v[{rd}].{fld}[_i] & 0x{mask:x}ull) | (_s.{fld}[_i] << {sh}u);{clr} }}"]
+                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = ({utype})((ctx->v[{rd}].{fld}[_i] & 0x{mask:x}ull) | ((_s.{fld}[_i] << {sh}u)));{clr} }}"]
             if opcode == 0x02:  # SSRA (op=0) / USRA (op=1)
                 sh = (2 * esize) - immhb
-                f = sfld if op == 0 else fld
-                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{f}[_i] += (_s.{f}[_i] >> {sh}u);{clr} }}"]
+                if op == 0:
+                    if sh >= esize:
+                        return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = ({utype})(ctx->v[{rd}].{fld}[_i] + ((_s.{sfld}[_i] < 0) ? ({utype})~0ull : ({utype})0u));{clr} }}"]
+                    return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = ({utype})(ctx->v[{rd}].{fld}[_i] + ({utype})(_s.{sfld}[_i] >> {sh}u));{clr} }}"]
+                if sh >= esize:
+                    return [f"ctx->v[{rd}].u64[1] = 0ull;" if not q else "/* usra shift == esize */"]
+                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = ({utype})(ctx->v[{rd}].{fld}[_i] + (_s.{fld}[_i] >> {sh}u));{clr} }}"]
             if opcode == 0x10 and op == 0 and esize < 64:  # SHRN (narrowing right shift)
                 sh = (2 * esize) - immhb
                 nfld = {8: "u8", 16: "u16", 32: "u32"}[esize]
+                ntype = {8: "uint8_t", 16: "uint16_t", 32: "uint32_t"}[esize]
                 wfld = {8: "u16", 16: "u32", 32: "u64"}[esize]
                 nlanes = 64 // esize
                 base_i = nlanes if q else 0
-                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {nlanes}; ++_i) ctx->v[{rd}].{nfld}[{base_i} + _i] = ({nfld}_t)(_s.{wfld}[_i] >> {sh}u);" + ("" if q else f" ctx->v[{rd}].u64[1] = 0ull;") + " }"]
+                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {nlanes}; ++_i) ctx->v[{rd}].{nfld}[{base_i} + _i] = ({ntype})(_s.{wfld}[_i] >> {sh}u);" + ("" if q else f" ctx->v[{rd}].u64[1] = 0ull;") + " }"]
             if opcode == 0x14 and esize < 64:  # SSHLL (op=0) / USHLL (op=1)
                 sh = immhb - esize
-                nfld = ({8: "i8", 16: "i16", 32: "i32"} if op == 0 else {8: "u8", 16: "u16", 32: "u32"})[esize]
-                wfld = ({8: "i16", 16: "i32", 32: "i64"} if op == 0 else {8: "u16", 16: "u32", 32: "u64"})[esize]
+                nfld = ({8: "s8", 16: "s16", 32: "s32"} if op == 0 else {8: "u8", 16: "u16", 32: "u32"})[esize]
+                wfld = {8: "u16", 16: "u32", 32: "u64"}[esize]
                 wtype = ({8: "int16_t", 16: "int32_t", 32: "int64_t"} if op == 0 else {8: "uint16_t", 16: "uint32_t", 32: "uint64_t"})[esize]
+                uwtype = {8: "uint16_t", 16: "uint32_t", 32: "uint64_t"}[esize]
                 nlanes = 64 // esize
                 base_i = nlanes if q else 0
-                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {nlanes}; ++_i) ctx->v[{rd}].{wfld}[_i] = ({wtype})((({wtype})_s.{nfld}[{base_i} + _i]) << {sh}u); }}"]
+                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {nlanes}; ++_i) ctx->v[{rd}].{wfld}[_i] = ({uwtype})((({uwtype})({wtype})_s.{nfld}[{base_i} + _i]) << {sh}u); }}"]
 
     # 4. Vector Copy: DUP (general / element), INS (general / element), UMOV, SMOV
     if (insn & 0x9FE08400) == 0x0E000400:
@@ -400,14 +415,18 @@ def lift_simd(insn: int) -> Optional[List[str]]:
                 esize = 8 << tz
                 idx = imm5 >> (tz + 1)
                 fld = {8: "u8", 16: "u16", 32: "u32", 64: "u64"}[esize]
-                sfld = {8: "i8", 16: "i16", 32: "i32", 64: "i64"}[esize]
+                sfld = {8: "s8", 16: "s16", 32: "s32", 64: "s64"}[esize]
                 utype = {8: "uint8_t", 16: "uint16_t", 32: "uint32_t", 64: "uint64_t"}[esize]
                 lanes = (128 if q else 64) // esize
                 clr = "" if q else f" ctx->v[{rd}].u64[1] = 0ull;"
                 if op == 0 and imm4 == 0x0:  # DUP (element)
+                    if q:
+                        return [f"ctx->v[{rd}] = va64_simd_dup_{fld}(ctx->v[{rn}].{fld}[{idx}]);"]
                     return [f"{{ {utype} _v = ctx->v[{rn}].{fld}[{idx}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = _v;{clr} }}"]
                 if op == 0 and imm4 == 0x1:  # DUP (general)
                     src = r_read(rn, False, 1 if esize == 64 else 0)
+                    if q:
+                        return [f"ctx->v[{rd}] = va64_simd_dup_{fld}(({utype}){src});"]
                     return [f"{{ {utype} _v = ({utype}){src}; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = _v;{clr} }}"]
                 if op == 0 and imm4 == 0x3 and q == 1:  # INS (general)
                     src = r_read(rn, False, 1 if esize == 64 else 0)
@@ -437,7 +456,7 @@ def lift_simd(insn: int) -> Optional[List[str]]:
                 return [f"{{ uint64_t _v = ctx->v[{rn}].{fld}[{idx}]; ctx->v[{rd}].u64[0] = _v; ctx->v[{rd}].u64[1] = 0ull; }}"]
 
     # 6. Vector EXT (byte extract across two vectors)
-    if (insn & 0xBF208400) == 0x2E000000:
+    if (insn & 0xBFE08400) == 0x2E000000:
         q = (insn >> 30) & 1
         rm = (insn >> 16) & 0x1F
         imm4 = (insn >> 11) & 0xF
@@ -460,6 +479,13 @@ def lift_simd(insn: int) -> Optional[List[str]]:
         rn = (insn >> 5) & 0x1F
         rd = insn & 0x1F
         if op in (1, 2, 3, 5, 6, 7) and not (size == 3 and q == 0):
+            if q and size == 2:
+                fn_map = {
+                    1: "va64_simd_uzp1_u32", 5: "va64_simd_uzp2_u32",
+                    2: "va64_simd_trn1_u32", 6: "va64_simd_trn2_u32",
+                    3: "va64_simd_zip1_u32", 7: "va64_simd_zip2_u32",
+                }
+                return [f"ctx->v[{rd}] = {fn_map[op]}(ctx->v[{rn}], ctx->v[{rm}]);"]
             esize = 8 << size
             fld = {8: "u8", 16: "u16", 32: "u32", 64: "u64"}[esize]
             n = (128 if q else 64) // esize
@@ -500,6 +526,13 @@ def lift_simd(insn: int) -> Optional[List[str]]:
                 lanes = 2 if is_f64 else (4 if q else 2)
                 fld = "f64" if is_f64 else "f32"
                 clr = "" if q else f" ctx->v[{rd}].u64[1] = 0ull;"
+                if q and not is_f64:
+                    if opcode == 9:
+                        return [f"ctx->v[{rd}] = va64_simd_fmul_n_f32(ctx->v[{rn}], ctx->v[{rm_full}].f32[{idx}]);"]
+                    if opcode == 1:
+                        return [f"ctx->v[{rd}] = va64_simd_fmla_n_f32(ctx->v[{rd}], ctx->v[{rn}], ctx->v[{rm_full}].f32[{idx}]);"]
+                    if opcode == 5:
+                        return [f"ctx->v[{rd}] = va64_simd_fmls_n_f32(ctx->v[{rd}], ctx->v[{rn}], ctx->v[{rm_full}].f32[{idx}]);"]
                 if opcode == 9:
                     return [f"{{ Va64Vec128 _a = ctx->v[{rn}]; {'double' if is_f64 else 'float'} _s = ctx->v[{rm_full}].{fld}[{idx}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = _a.{fld}[_i] * _s;{clr} }}"]
                 if opcode == 1:
@@ -578,6 +611,16 @@ def lift_simd(insn: int) -> Optional[List[str]]:
                     return [f"ctx->v[{rd}] = va64_simd_fmls_f32(ctx->v[{rd}], ctx->v[{rn}], ctx->v[{rm}]);"]
                 if u == 1 and op_hi == 0 and opcode == 0x1A:  # FADDP.4S
                     return [f"ctx->v[{rd}] = va64_simd_faddp_f32(ctx->v[{rn}], ctx->v[{rm}]);"]
+                if u == 0 and op_hi == 0 and opcode == 0x1E:  # FMAX.4S
+                    return [f"ctx->v[{rd}] = va64_simd_fmax_f32(ctx->v[{rn}], ctx->v[{rm}]);"]
+                if u == 0 and op_hi == 1 and opcode == 0x1E:  # FMIN.4S
+                    return [f"ctx->v[{rd}] = va64_simd_fmin_f32(ctx->v[{rn}], ctx->v[{rm}]);"]
+                if u == 0 and op_hi == 0 and opcode == 0x1C:  # FCMEQ.4S
+                    return [f"ctx->v[{rd}] = va64_simd_fcmeq_f32(ctx->v[{rn}], ctx->v[{rm}]);"]
+                if u == 1 and op_hi == 0 and opcode == 0x1C:  # FCMGE.4S
+                    return [f"ctx->v[{rd}] = va64_simd_fcmge_f32(ctx->v[{rn}], ctx->v[{rm}]);"]
+                if u == 1 and op_hi == 1 and opcode == 0x1C:  # FCMGT.4S
+                    return [f"ctx->v[{rd}] = va64_simd_fcmgt_f32(ctx->v[{rn}], ctx->v[{rm}]);"]
             # General 2S / 4S / 2D FP 3-same
             if u == 0 and op_hi == 0 and opcode == 0x1A:  # FADD
                 return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = _a.{fld}[_i] + _b.{fld}[_i];{clr} }}"]
@@ -614,33 +657,53 @@ def lift_simd(insn: int) -> Optional[List[str]]:
             esize = 8 << size
             lanes = (128 if q else 64) // esize
             ufld = {8: "u8", 16: "u16", 32: "u32", 64: "u64"}[esize]
-            sfld = {8: "i8", 16: "i16", 32: "i32", 64: "i64"}[esize]
+            sfld = {8: "s8", 16: "s16", 32: "s32", 64: "s64"}[esize]
             utype = {8: "uint8_t", 16: "uint16_t", 32: "uint32_t", 64: "uint64_t"}[esize]
             ones = {8: "0xFFu", 16: "0xFFFFu", 32: "0xFFFFFFFFu", 64: "0xFFFFFFFFFFFFFFFFull"}[esize]
             clr = "" if q else f" ctx->v[{rd}].u64[1] = 0ull;"
             if opcode == 0x10:  # ADD (u=0) / SUB (u=1)
+                if q:
+                    fn = f"va64_simd_{'sub' if u else 'add'}_{ufld}"
+                    return [f"ctx->v[{rd}] = {fn}(ctx->v[{rn}], ctx->v[{rm}]);"]
                 op_c = "-" if u else "+"
                 return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{ufld}[_i] = ({utype})(_a.{ufld}[_i] {op_c} _b.{ufld}[_i]);{clr} }}"]
             if opcode == 0x13 and size < 3:  # MUL (u=0) / PMUL (u=1)
                 if u == 0:
+                    if q:
+                        return [f"ctx->v[{rd}] = va64_simd_mul_{ufld}(ctx->v[{rn}], ctx->v[{rm}]);"]
                     return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{ufld}[_i] = ({utype})(_a.{ufld}[_i] * _b.{ufld}[_i]);{clr} }}"]
             if opcode == 0x12 and size < 3:  # MLA (u=0) / MLS (u=1)
                 op_c = "-" if u else "+"
                 return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{ufld}[_i] = ({utype})(ctx->v[{rd}].{ufld}[_i] {op_c} _a.{ufld}[_i] * _b.{ufld}[_i]);{clr} }}"]
             if opcode == 0x11:  # CMTST (u=0) / CMEQ (u=1)
+                if u == 1 and q and size < 3:
+                    return [f"ctx->v[{rd}] = va64_simd_cmeq_{ufld}(ctx->v[{rn}], ctx->v[{rm}]);"]
                 cond_e = f"((_a.{ufld}[_i] & _b.{ufld}[_i]) != 0u)" if u == 0 else f"(_a.{ufld}[_i] == _b.{ufld}[_i])"
                 return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{ufld}[_i] = {cond_e} ? {ones} : 0u;{clr} }}"]
             if opcode in (0x06, 0x07):  # CMGT(6)/CMGE(7) signed(u=0) / CMHI(6)/CMHS(7) unsigned(u=1)
+                if q and size < 3:
+                    if u == 0:
+                        fn = f"va64_simd_{'cmgt' if opcode == 0x06 else 'cmge'}_{sfld}"
+                    else:
+                        fn = f"va64_simd_{'cmhi' if opcode == 0x06 else 'cmhs'}_{ufld}"
+                    return [f"ctx->v[{rd}] = {fn}(ctx->v[{rn}], ctx->v[{rm}]);"]
                 f = sfld if u == 0 else ufld
                 cmp = ">" if opcode == 0x06 else ">="
                 return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{ufld}[_i] = (_a.{f}[_i] {cmp} _b.{f}[_i]) ? {ones} : 0u;{clr} }}"]
             if opcode in (0x0C, 0x0D) and size < 3:  # SMAX/UMAX (0xC), SMIN/UMIN (0xD)
+                if q:
+                    if u == 0:
+                        fn = f"va64_simd_{'smax' if opcode == 0x0C else 'smin'}_{sfld}"
+                    else:
+                        fn = f"va64_simd_{'umax' if opcode == 0x0C else 'umin'}_{ufld}"
+                    return [f"ctx->v[{rd}] = {fn}(ctx->v[{rn}], ctx->v[{rm}]);"]
                 f = sfld if u == 0 else ufld
                 cmp = ">" if opcode == 0x0C else "<"
                 return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{f}[_i] = (_a.{f}[_i] {cmp} _b.{f}[_i]) ? _a.{f}[_i] : _b.{f}[_i];{clr} }}"]
             if opcode == 0x08:  # SSHL (u=0) / USHL (u=1)
-                f = sfld if u == 0 else ufld
-                return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {lanes}; ++_i) {{ int _sh = (int8_t)_b.{ufld}[_i]; ctx->v[{rd}].{f}[_i] = (_sh >= 0) ? ((_sh < {esize}) ? (_a.{f}[_i] << _sh) : 0) : ((-_sh < {esize}) ? (_a.{f}[_i] >> (-_sh)) : 0); }}{clr} }}"]
+                if u == 0:
+                    return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {lanes}; ++_i) {{ int _sh = (int8_t)_b.{ufld}[_i]; ctx->v[{rd}].{ufld}[_i] = (_sh >= 0) ? ((_sh < {esize}) ? ({utype})(_a.{ufld}[_i] << _sh) : ({utype})0u) : ((-_sh < {esize}) ? ({utype})(_a.{sfld}[_i] >> (-_sh)) : ((_a.{sfld}[_i] < 0) ? ({utype})~0ull : ({utype})0u)); }}{clr} }}"]
+                return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {lanes}; ++_i) {{ int _sh = (int8_t)_b.{ufld}[_i]; ctx->v[{rd}].{ufld}[_i] = (_sh >= 0) ? ((_sh < {esize}) ? ({utype})(_a.{ufld}[_i] << _sh) : ({utype})0u) : ((-_sh < {esize}) ? ({utype})(_a.{ufld}[_i] >> (-_sh)) : ({utype})0u); }}{clr} }}"]
             if opcode == 0x17 and u == 0:  # ADDP
                 half = lanes // 2
                 return [f"{{ Va64Vec128 _a = ctx->v[{rn}], _b = ctx->v[{rm}]; for (int _i = 0; _i < {half}; ++_i) {{ ctx->v[{rd}].{ufld}[_i] = ({utype})(_a.{ufld}[2*_i] + _a.{ufld}[2*_i+1]); ctx->v[{rd}].{ufld}[{half}+_i] = ({utype})(_b.{ufld}[2*_i] + _b.{ufld}[2*_i+1]); }}{clr} }}"]
@@ -669,27 +732,38 @@ def lift_simd(insn: int) -> Optional[List[str]]:
         if not (is_f64 and not q):
             lanes = 2 if is_f64 else (4 if q else 2)
             fld = "f64" if is_f64 else "f32"
-            sfld = "i64" if is_f64 else "i32"
+            sfld = "s64" if is_f64 else "s32"
             ufld = "u64" if is_f64 else "u32"
-            stype = "int64_t" if is_f64 else "int32_t"
-            utype = "uint64_t" if is_f64 else "uint32_t"
             ftype = "double" if is_f64 else "float"
             ones = "0xFFFFFFFFFFFFFFFFull" if is_f64 else "0xFFFFFFFFu"
             if opcode == 0x0F and u == 0 and op_hi == 1:  # FABS
+                if q and not is_f64:
+                    return [f"ctx->v[{rd}] = va64_simd_fabs_f32(ctx->v[{rn}]);"]
                 fn = "fabs" if is_f64 else "fabsf"
                 return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = {fn}(_s.{fld}[_i]);{clr} }}"]
             if opcode == 0x0F and u == 1 and op_hi == 1:  # FNEG
+                if q and not is_f64:
+                    return [f"ctx->v[{rd}] = va64_simd_fneg_f32(ctx->v[{rn}]);"]
                 return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = -_s.{fld}[_i];{clr} }}"]
             if opcode == 0x1F and u == 1 and op_hi == 1:  # FSQRT
                 fn = "sqrt" if is_f64 else "sqrtf"
                 return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = {fn}(_s.{fld}[_i]);{clr} }}"]
             if opcode == 0x1D and op_hi == 0:  # SCVTF (u=0) / UCVTF (u=1)
+                if q and not is_f64:
+                    return [f"ctx->v[{rd}] = va64_simd_{'ucvtf' if u else 'scvtf'}_f32(ctx->v[{rn}]);"]
                 srcf = sfld if u == 0 else ufld
                 return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = ({ftype})_s.{srcf}[_i];{clr} }}"]
             if opcode == 0x1B and op_hi == 1:  # FCVTZS (u=0) / FCVTZU (u=1)
+                if q and not is_f64:
+                    return [f"ctx->v[{rd}] = va64_simd_{'fcvtzu' if u else 'fcvtzs'}_f32(ctx->v[{rn}]);"]
                 dstf = sfld if u == 0 else ufld
-                dstt = stype if u == 0 else utype
-                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{dstf}[_i] = ({dstt})_s.{fld}[_i];{clr} }}"]
+                cfn = f"va64_fcvt_{dstf}_{fld}"
+                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{dstf}[_i] = {cfn}(_s.{fld}[_i]);{clr} }}"]
+            if opcode == 0x1A and op_hi == 0:  # FCVTNS (u=0) / FCVTNU (u=1)
+                dstf = sfld if u == 0 else ufld
+                rfn = "rint" if is_f64 else "rintf"
+                cfn = f"va64_fcvt_{dstf}_{fld}"
+                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{dstf}[_i] = {cfn}({rfn}(_s.{fld}[_i]));{clr} }}"]
             if opcode == 0x1D and op_hi == 1:  # FRECPE (u=0) / FRSQRTE (u=1)
                 expr = (f"(1.0 / _s.{fld}[_i])" if is_f64 else f"(1.0f / _s.{fld}[_i])") if u == 0 else (f"(1.0 / sqrt(_s.{fld}[_i]))" if is_f64 else f"(1.0f / sqrtf(_s.{fld}[_i]))")
                 return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{fld}[_i] = {expr};{clr} }}"]
@@ -707,12 +781,15 @@ def lift_simd(insn: int) -> Optional[List[str]]:
             esize = 8 << size
             lanes = (128 if q else 64) // esize
             ufld = {8: "u8", 16: "u16", 32: "u32", 64: "u64"}[esize]
-            sfld = {8: "i8", 16: "i16", 32: "i32", 64: "i64"}[esize]
+            sfld = {8: "s8", 16: "s16", 32: "s32", 64: "s64"}[esize]
+            utype = {8: "uint8_t", 16: "uint16_t", 32: "uint32_t", 64: "uint64_t"}[esize]
             ones = {8: "0xFFu", 16: "0xFFFFu", 32: "0xFFFFFFFFu", 64: "0xFFFFFFFFFFFFFFFFull"}[esize]
             if opcode == 0x0B:  # ABS (u=0) / NEG (u=1)
+                if q and size < 3:
+                    return [f"ctx->v[{rd}] = va64_simd_{'neg' if u else 'abs'}_{sfld}(ctx->v[{rn}]);"]
                 if u == 0:
-                    return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{sfld}[_i] = (_s.{sfld}[_i] < 0) ? -_s.{sfld}[_i] : _s.{sfld}[_i];{clr} }}"]
-                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{sfld}[_i] = -_s.{sfld}[_i];{clr} }}"]
+                    return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{ufld}[_i] = (_s.{sfld}[_i] < 0) ? ({utype})(0u - _s.{ufld}[_i]) : _s.{ufld}[_i];{clr} }}"]
+                return [f"{{ Va64Vec128 _s = ctx->v[{rn}]; for (int _i = 0; _i < {lanes}; ++_i) ctx->v[{rd}].{ufld}[_i] = ({utype})(0u - _s.{ufld}[_i]);{clr} }}"]
             if opcode in (0x08, 0x09, 0x0A):  # CMGT0/CMGE0/CMEQ0/CMLE0/CMLT0
                 if opcode == 0x08:
                     cmp = ">=" if u else ">"
@@ -759,7 +836,7 @@ def lift_simd(insn: int) -> Optional[List[str]]:
             lanes = (128 if q else 64) // esize
             ufld = {8: "u8", 16: "u16", 32: "u32"}[esize]
             return [f"{{ uint32_t _sum = 0u; for (int _i = 0; _i < {lanes}; ++_i) _sum += ctx->v[{rn}].{ufld}[_i]; ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].{ufld}[0] = _sum; }}"]
-        if opcode == 0x0F and q == 1 and size == 0:  # FMAXV.4S (u=0) / FMINV.4S (u=1)
+        if opcode == 0x0F and q == 1 and size == 2:  # FMAXV.4S (u=0) / FMINV.4S (u=1)
             fn = "va64_simd_fmaxv_f32" if u == 0 else "va64_simd_fminv_f32"
             return [f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].f32[0] = {fn}(ctx->v[{rn}]);"]
 
@@ -777,25 +854,31 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
             return f"goto L_{target_va:016x};"
         if target_va in known_funcs:
             return f"{known_funcs[target_va]}(ctx); return;"
-        return f"if (ctx->prx) {{ va64_dispatch_call(ctx, 0x{target_va:016x}ull); }} return;"
+        if target_va < 0x100000000:
+            return f"va64_b32(ctx, 0x{target_va:x}u); return;"
+        return f"va64_b64(ctx, 0x{target_va:016x}ull); return;"
 
     def call_target(target_va: int) -> str:
         ret_va = va + 4
         if target_va in known_funcs:
             return f"ctx->x[30] = 0x{ret_va:016x}ull; {known_funcs[target_va]}(ctx);"
-        return f"ctx->x[30] = 0x{ret_va:016x}ull; if (ctx->prx) {{ va64_dispatch_call(ctx, 0x{target_va:016x}ull); }}"
+        if target_va < 0x100000000 and ret_va < 0x100000000:
+            return f"va64_bl32(ctx, 0x{target_va:x}u, 0x{ret_va:x}u);"
+        return f"va64_bl64(ctx, 0x{target_va:016x}ull, 0x{ret_va:016x}ull);"
 
     # System: NOP / HINT / Barriers / CLREX / MRS TPIDR_EL0 / BRK
     if insn == 0xD503201F or (insn & 0xFFFFF01F) == 0xD503201F:
         return ["/* nop/hint */"], True
-    if (insn & 0xFFFFF000) == 0xD5033000:  # CLREX / DSB / DMB / ISB
+    if (insn & 0xFFFFF0FF) == 0xD503305F:  # CLREX
+        return ["ctx->excl_size = 0u;"], True
+    if (insn & 0xFFFFF000) == 0xD5033000:  # DSB / DMB / ISB
         return ["__sync_synchronize();"], True
     if (insn & 0xFFFFFFE0) == 0xD53BD040:  # MRS Xt, TPIDR_EL0
         rt = insn & 0x1F
         return [r_write(rt, "ctx->tpidr_el0", False, 1)], True
-    if (insn & 0xFFFFFFE0) == 0xD53BE040:  # MRS Xt, CNTVCT_EL0 (fallback counter)
+    if (insn & 0xFFFFFFE0) == 0xD53BE040:  # MRS Xt, CNTVCT_EL0 (monotonic counter)
         rt = insn & 0x1F
-        return [r_write(rt, "0ull", False, 1)], True
+        return [r_write(rt, "va64_cntvct()", False, 1)], True
     if (insn & 0xFFE0001F) == 0xD4200000:  # BRK #imm
         return ["return; /* brk trap */"], True
 
@@ -807,10 +890,10 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
     # BR / BLR
     if (insn & 0xFFFFFC1F) == 0xD61F0000:
         rn = (insn >> 5) & 0x1F
-        return [f"ctx->pc = {r_read(rn, False, 1)}; if (ctx->prx) {{ va64_dispatch_call(ctx, ctx->pc); }} return;"], True
+        return [f"ctx->pc = {r_read(rn, False, 1)}; va64_b64(ctx, ctx->pc); return;"], True
     if (insn & 0xFFFFFC1F) == 0xD63F0000:
         rn = (insn >> 5) & 0x1F
-        return [f"ctx->x[30] = 0x{va + 4:016x}ull; ctx->pc = {r_read(rn, False, 1)}; if (ctx->prx) {{ va64_dispatch_call(ctx, ctx->pc); }}"], True
+        return [f"va64_blr(ctx, {r_read(rn, False, 1)}, 0x{va + 4:016x}ull);"], True
 
     # Unconditional B / BL
     if (insn & 0x7C000000) == 0x14000000:
@@ -861,8 +944,8 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
             val = (va + imm) & 0xFFFFFFFFFFFFFFFF
         return [r_write(rd, f"0x{val:016x}ull", False, 1)], True
 
-    # ADD / ADDS / SUB / SUBS (immediate)
-    if (insn & 0x1F000000) == 0x11000000:
+    # ADD / ADDS / SUB / SUBS (immediate; bit 23 == 0 excludes MTE ADDG/SUBG)
+    if (insn & 0x1F800000) == 0x11000000:
         sf = (insn >> 31) & 1
         sub = (insn >> 30) & 1
         setflags = (insn >> 29) & 1
@@ -1056,9 +1139,8 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         if not setflags:
             expr = f"({a} - {b} - (1u - {c}))" if sub else f"({a} + {b} + {c})"
             return [r_write(rd, expr, False, sf)], True
-        fn = ("va64_subs64" if sub else "va64_adds64") if sf else ("va64_subs32" if sub else "va64_adds32")
-        rhs = f"({b} + (1u - {c}))" if sub else f"({b} + {c})"
-        return [r_write(rd, f"{fn}({a}, {rhs}, &ctx->nzcv)", False, sf)], True
+        fn = ("va64_sbcs64" if sub else "va64_adcs64") if sf else ("va64_sbcs32" if sub else "va64_adcs32")
+        return [r_write(rd, f"{fn}({a}, {b}, &ctx->nzcv)", False, sf)], True
 
     # Conditional compare: CCMP / CCMN (register & immediate)
     if (insn & 0x1FE00410) == 0x1A400000:
@@ -1108,8 +1190,8 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         if op2 == 2:
             return [r_write(rd, f"(({b}) ? (({a}) / ({b})) : 0u)", False, sf)], True
         if op2 == 3:
-            st = "int64_t" if sf else "int32_t"
-            return [r_write(rd, f"(({b}) ? (({st})({a}) / ({st})({b})) : 0)", False, sf)], True
+            fn = "va64_sdiv64" if sf else "va64_sdiv32"
+            return [r_write(rd, f"{fn}({a}, {b})", False, sf)], True
         if op2 == 8:
             return [r_write(rd, f"(({a}) << (({b}) & {mask}u))", False, sf)], True
         if op2 == 9:
@@ -1123,14 +1205,14 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
             return [r_write(rd, f"((({a}) >> (({b}) & 31u)) | (({a}) << ((32u - (({b}) & 31u)) & 31u)))", False, 0)], True
 
     # Data-processing 1-source: RBIT / REV16 / REV32 / REV / CLZ / CLS
-    if (insn & 0x5FFFF000) == 0x5AC00000:
+    if (insn & 0x5FFF0000) == 0x5AC00000:
         sf = (insn >> 31) & 1
         op = (insn >> 10) & 0x3F
         rn = (insn >> 5) & 0x1F
         rd = insn & 0x1F
         a = r_read(rn, False, sf)
         if op == 0:
-            return [r_write(rd, f"va64_rbit64({a})" if sf else f"(va64_rbit64((uint64_t){a}) >> 32)", False, sf)], True
+            return [r_write(rd, f"va64_rbit64({a})" if sf else f"va64_rbit32({a})", False, sf)], True
         if op == 1:  # REV16
             return [r_write(rd, f"va64_rev16_64((uint64_t){a})", False, sf)], True
         if op == 2:  # REV32 (32-bit REV or 64-bit REV32)
@@ -1138,11 +1220,9 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         if op == 3 and sf:
             return [r_write(rd, f"va64_rev64({a})", False, 1)], True
         if op == 4:
-            return [r_write(rd, f"va64_clz64({a})" if sf else f"(va64_clz64((uint64_t){a} << 32))", False, sf)], True
+            return [r_write(rd, f"va64_clz64({a})" if sf else f"va64_clz32({a})", False, sf)], True
         if op == 5:  # CLS
-            if sf:
-                return [r_write(rd, f"(va64_clz64((({a}) ^ ((uint64_t)((int64_t)({a}) >> 63))) << 1))", False, 1)], True
-            return [r_write(rd, f"(va64_clz64(((uint64_t)((({a}) ^ ((uint32_t)((int32_t)({a}) >> 31))) << 1)) << 32))", False, 0)], True
+            return [r_write(rd, f"va64_cls64({a})" if sf else f"va64_cls32({a})", False, sf)], True
 
     # Data-processing 3-source: MADD / MSUB / SMADDL / UMADDL / SMULH / UMULH
     if (insn & 0x1F000000) == 0x1B000000:
@@ -1181,24 +1261,23 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         rn = (insn >> 5) & 0x1F
         rt = insn & 0x1F
         ea = r_read(rn, True, 1)
-        if o1 == 0:  # Single register (LDXR/STXR/LDAR/STLR)
-            if is_load:
-                ld_fn = ("va64_ld8", "va64_ld16", "va64_ld32", "va64_ld64")[size]
-                return [f"__sync_synchronize(); {r_write(rt, f'{ld_fn}(ctx->arena, {ea})', False, 1 if size == 3 else 0)}"], True
-            else:
-                st_fn = ("va64_st8", "va64_st16", "va64_st32", "va64_st64")[size]
-                cast = ("(uint8_t)", "(uint16_t)", "(uint32_t)", "(uint64_t)")[size]
-                status = f" {r_write(rs, '0u', False, 0)}" if o2 == 0 else ""
-                return [f"__sync_synchronize(); {st_fn}(ctx->arena, {ea}, {cast}{r_read(rt, False, 1 if size == 3 else 0)});{status}"], True
-        elif o2 == 0 and size in (2, 3):  # Pair exclusive (LDXP/STXP)
+        nbytes = 1 << size
+        if o1 == 0:  # Single register: o2=0 -> LDXR/STXR/LDAXR/STLXR, o2=1 -> LDAR/STLR
             sf = 1 if size == 3 else 0
-            step = 8 if sf else 4
             if is_load:
-                ld_fn = "va64_ld64" if sf else "va64_ld32"
-                return [f"{{ uint64_t _ea = {ea}; __sync_synchronize(); {r_write(rt, f'{ld_fn}(ctx->arena, _ea)', False, sf)} {r_write(rt2, f'{ld_fn}(ctx->arena, _ea + {step}u)', False, sf)} }}"], True
+                fn = "va64_mem_ldar" if o2 else "va64_mem_ldxr"
+                return [r_write(rt, f"{fn}(ctx, {nbytes}u, {ea})", False, sf)], True
             else:
-                st_fn = "va64_st64" if sf else "va64_st32"
-                return [f"{{ uint64_t _ea = {ea}; __sync_synchronize(); {st_fn}(ctx->arena, _ea, {r_read(rt, False, sf)}); {st_fn}(ctx->arena, _ea + {step}u, {r_read(rt2, False, sf)}); {r_write(rs, '0u', False, 0)} }}"], True
+                val = r_read(rt, False, 1) if sf else f"(uint64_t){r_read(rt, False, 0)}"
+                if o2:
+                    return [f"va64_mem_stlr(ctx, {nbytes}u, {ea}, {val});"], True
+                return [r_write(rs, f"va64_mem_stxr(ctx, {nbytes}u, {ea}, {val})", False, 0)], True
+        elif o2 == 0 and size in (2, 3):  # Pair exclusive (LDXP/STXP/LDAXP/STLXP)
+            sf = 1 if size == 3 else 0
+            packed = rt | (rt2 << 8) | (sf << 16)
+            if is_load:
+                return [f"va64_mem_ldxp(ctx, 0x{packed:x}u, {ea});"], True
+            return [r_write(rs, f"va64_mem_stxp(ctx, 0x{packed:x}u, {ea})", False, 0)], True
 
     # PC-relative Literal Load: LDR Wt/Xt/LDRSW/St/Dt/Qt, label
     if (insn & 0x3B000000) == 0x18000000:
@@ -1209,19 +1288,19 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         ea = f"0x{(va + imm19) & 0xFFFFFFFFFFFFFFFF:016x}ull"
         if not vbit:
             if opc == 0:
-                return [r_write(rt, f"va64_ld32(ctx->arena, {ea})", False, 0)], True
+                return [r_write(rt, f"va64_mem_ld32(ctx, {ea})", False, 0)], True
             if opc == 1:
-                return [r_write(rt, f"va64_ld64(ctx->arena, {ea})", False, 1)], True
+                return [r_write(rt, f"va64_mem_ld64(ctx, {ea})", False, 1)], True
             if opc == 2:
-                return [r_write(rt, f"(uint64_t)(int64_t)va64_lds32(ctx->arena, {ea})", False, 1)], True
+                return [r_write(rt, f"(uint64_t)va64_mem_lds32(ctx, {ea})", False, 1)], True
             return ["/* prfm literal */"], True
         else:
             if opc == 0:
-                return [f"ctx->v[{rt}].u64[0] = 0ull; ctx->v[{rt}].u64[1] = 0ull; ctx->v[{rt}].f32[0] = va64_ldf32(ctx->arena, {ea});"], True
+                return [f"ctx->v[{rt}].u64[0] = (uint64_t)va64_mem_ld32(ctx, {ea}); ctx->v[{rt}].u64[1] = 0ull;"], True
             if opc == 1:
-                return [f"ctx->v[{rt}].u64[1] = 0ull; ctx->v[{rt}].f64[0] = va64_ldf64(ctx->arena, {ea});"], True
+                return [f"ctx->v[{rt}].u64[0] = va64_mem_ld64(ctx, {ea}); ctx->v[{rt}].u64[1] = 0ull;"], True
             if opc == 2:
-                return [f"ctx->v[{rt}] = va64_ld128(ctx->arena, {ea});"], True
+                return [f"va64_mem_ld128_v(ctx, {rt}u, {ea});"], True
 
     # Load/Store Pair (GPR & FP/SIMD): STP / LDP / STNP / LDNP / LDPSW
     if (insn & 0x3A000000) == 0x28000000:
@@ -1235,57 +1314,30 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         rt = insn & 0x1F
         base = r_read(rn, True, 1)
         if not vbit and (opc in (0, 2) or (opc == 1 and is_load)):
-            sf = 1 if opc == 2 else 0
             scale = 8 if opc == 2 else 4
             off = imm7 * scale
-            addr_expr = f"({base} + (int64_t){off})" if mode in (0, 2, 3) else base
-            out = [f"{{ uint64_t _ea = {addr_expr};"]
+            regs = rt | (rt2 << 8)
             if is_load:
-                if opc == 1:  # LDPSW
-                    out.append(f"  {r_write(rt, '(uint64_t)(int64_t)va64_lds32(ctx->arena, _ea)', False, 1)}")
-                    out.append(f"  {r_write(rt2, '(uint64_t)(int64_t)va64_lds32(ctx->arena, _ea + 4u)', False, 1)}")
-                else:
-                    ld_fn = "va64_ld64" if sf else "va64_ld32"
-                    out.append(f"  {r_write(rt, f'{ld_fn}(ctx->arena, _ea)', False, sf)}")
-                    out.append(f"  {r_write(rt2, f'{ld_fn}(ctx->arena, _ea + {scale}u)', False, sf)}")
+                fn = "va64_mem_ldpsw" if opc == 1 else ("va64_mem_ldp64" if opc == 2 else "va64_mem_ldp32")
             else:
-                st_fn = "va64_st64" if sf else "va64_st32"
-                out.append(f"  {st_fn}(ctx->arena, _ea, {r_read(rt, False, sf)});")
-                out.append(f"  {st_fn}(ctx->arena, _ea + {scale}u, {r_read(rt2, False, sf)});")
-            if mode == 3:
-                out.append(f"  {r_write(rn, '_ea', True, 1)}")
-            elif mode == 1:
-                out.append(f"  {r_write(rn, f'(_ea + (int64_t){off})', True, 1)}")
-            out.append("}")
-            return [" ".join(out)], True
+                fn = "va64_mem_stp64" if opc == 2 else "va64_mem_stp32"
+            if mode in (0, 2):
+                addr_e = base if off == 0 else f"({base} + (int64_t){off})"
+                return [f"{fn}(ctx, 0x{regs:x}u, {addr_e});"], True
+            addr_e = f"({base} + (int64_t){off})" if mode == 3 else base
+            wb = r_write(rn, "_ea", True, 1) if mode == 3 else r_write(rn, f"(_ea + (int64_t){off})", True, 1)
+            return [f"{{ uint64_t _ea = {addr_e}; {fn}(ctx, 0x{regs:x}u, _ea); {wb} }}"], True
         elif vbit and opc in (0, 1, 2):
             scale = (4, 8, 16)[opc]
             off = imm7 * scale
-            addr_expr = f"({base} + (int64_t){off})" if mode in (0, 2, 3) else base
-            out = [f"{{ uint64_t _ea = {addr_expr};"]
-            if opc == 0:  # S (32-bit)
-                if is_load:
-                    out.append(f"  ctx->v[{rt}].u64[0] = 0ull; ctx->v[{rt}].u64[1] = 0ull; ctx->v[{rt}].f32[0] = va64_ldf32(ctx->arena, _ea);")
-                    out.append(f"  ctx->v[{rt2}].u64[0] = 0ull; ctx->v[{rt2}].u64[1] = 0ull; ctx->v[{rt2}].f32[0] = va64_ldf32(ctx->arena, _ea + 4u);")
-                else:
-                    out.append(f"  va64_stf32(ctx->arena, _ea, ctx->v[{rt}].f32[0]); va64_stf32(ctx->arena, _ea + 4u, ctx->v[{rt2}].f32[0]);")
-            elif opc == 1:  # D (64-bit)
-                if is_load:
-                    out.append(f"  ctx->v[{rt}].u64[1] = 0ull; ctx->v[{rt}].f64[0] = va64_ldf64(ctx->arena, _ea);")
-                    out.append(f"  ctx->v[{rt2}].u64[1] = 0ull; ctx->v[{rt2}].f64[0] = va64_ldf64(ctx->arena, _ea + 8u);")
-                else:
-                    out.append(f"  va64_stf64(ctx->arena, _ea, ctx->v[{rt}].f64[0]); va64_stf64(ctx->arena, _ea + 8u, ctx->v[{rt2}].f64[0]);")
-            else:  # Q (128-bit)
-                if is_load:
-                    out.append(f"  ctx->v[{rt}] = va64_ld128(ctx->arena, _ea); ctx->v[{rt2}] = va64_ld128(ctx->arena, _ea + 16u);")
-                else:
-                    out.append(f"  va64_st128(ctx->arena, _ea, ctx->v[{rt}]); va64_st128(ctx->arena, _ea + 16u, ctx->v[{rt2}]);")
-            if mode == 3:
-                out.append(f"  {r_write(rn, '_ea', True, 1)}")
-            elif mode == 1:
-                out.append(f"  {r_write(rn, f'(_ea + (int64_t){off})', True, 1)}")
-            out.append("}")
-            return [" ".join(out)], True
+            packed = rt | (rt2 << 8) | (opc << 16)
+            fn = "va64_mem_ldp_v" if is_load else "va64_mem_stp_v"
+            if mode in (0, 2):
+                addr_e = base if off == 0 else f"({base} + (int64_t){off})"
+                return [f"{fn}(ctx, 0x{packed:x}u, {addr_e});"], True
+            addr_e = f"({base} + (int64_t){off})" if mode == 3 else base
+            wb = r_write(rn, "_ea", True, 1) if mode == 3 else r_write(rn, f"(_ea + (int64_t){off})", True, 1)
+            return [f"{{ uint64_t _ea = {addr_e}; {fn}(ctx, 0x{packed:x}u, _ea); {wb} }}"], True
 
     # Load/Store (unsigned immediate offset)
     if (insn & 0x3B000000) == 0x39000000:
@@ -1394,7 +1446,9 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
             elif opcode == 8:
                 expr = f"(-(({a}) * ({b})))"
             if expr is not None:
-                return [f"ctx->v[{rd}].{lane} = {expr};"], True
+                ft = "float" if ftype == 0 else "double"
+                clr = f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; " if ftype == 0 else f"ctx->v[{rd}].u64[1] = 0ull; "
+                return [f"{{ {ft} _r = {expr}; {clr}ctx->v[{rd}].{lane} = _r; }}"], True
 
     # Scalar Floating-Point FCMP / FCMPE
     if (insn & 0x5F203C07) == 0x1E202000:
@@ -1429,7 +1483,9 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         rd = insn & 0x1F
         if ftype in (0, 1):
             lane = "f32[0]" if ftype == 0 else "f64[0]"
-            return [f"ctx->v[{rd}].{lane} = va64_cond_holds(ctx->nzcv, {cond}u) ? ctx->v[{rn}].{lane} : ctx->v[{rm}].{lane};"], True
+            ft = "float" if ftype == 0 else "double"
+            clr = f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; " if ftype == 0 else f"ctx->v[{rd}].u64[1] = 0ull; "
+            return [f"{{ {ft} _r = va64_cond_holds(ctx->nzcv, {cond}u) ? ctx->v[{rn}].{lane} : ctx->v[{rm}].{lane}; {clr}ctx->v[{rd}].{lane} = _r; }}"], True
 
     # Scalar Floating-Point FMOV (immediate)
     if (insn & 0x5F201FE0) == 0x1E201000:
@@ -1460,7 +1516,7 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
                 return [f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].{lane} = ({ft}){r_read(rn, False, sf)};"], True
             if opcode in (0, 1, 4, 5):  # FCVT{N,P,M,Z,A}{S,U}
                 is_u = (opcode & 1) == 1
-                dst_t = ("uint64_t" if is_u else "int64_t") if sf else ("uint32_t" if is_u else "int32_t")
+                is_a = (opcode >= 4)
                 src = f"ctx->v[{rn}].{lane}"
                 if rmode == 3:  # Z (trunc)
                     conv = src
@@ -1468,9 +1524,14 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
                     conv = f"{'ceilf' if ftype == 0 else 'ceil'}({src})"
                 elif rmode == 2:  # M (floor)
                     conv = f"{'floorf' if ftype == 0 else 'floor'}({src})"
-                else:  # N / A (round)
+                elif is_a:  # A (ties away from zero)
                     conv = f"{'roundf' if ftype == 0 else 'round'}({src})"
-                return [r_write(rd, f"({dst_t})({conv})", False, sf)], True
+                else:  # N (ties to even)
+                    conv = f"{'rintf' if ftype == 0 else 'rint'}({src})"
+                dst_k = ("u" if is_u else "s") + ("64" if sf else "32")
+                src_k = "f32" if ftype == 0 else "f64"
+                cast = "(uint64_t)" if (sf and not is_u) else ("(uint32_t)" if (not sf and not is_u) else "")
+                return [r_write(rd, f"{cast}va64_fcvt_{dst_k}_{src_k}({conv})", False, sf)], True
             if rmode == 0 and opcode == 6:  # FMOV FP -> GPR
                 uf = "u32[0]" if ftype == 0 else "u64[0]"
                 return [r_write(rd, f"ctx->v[{rn}].{uf}", False, sf)], True
@@ -1490,27 +1551,31 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
         rd = insn & 0x1F
         if ftype in (0, 1):
             lane = "f32[0]" if ftype == 0 else "f64[0]"
+            ft = "float" if ftype == 0 else "double"
             sfx = "f" if ftype == 0 else ""
+            clr = f"ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; " if ftype == 0 else f"ctx->v[{rd}].u64[1] = 0ull; "
             if opcode == 0:
-                return [f"ctx->v[{rd}].{lane} = ctx->v[{rn}].{lane};"], True
+                return [f"{{ {ft} _r = ctx->v[{rn}].{lane}; {clr}ctx->v[{rd}].{lane} = _r; }}"], True
             if opcode == 1:
-                return [f"ctx->v[{rd}].{lane} = fabs{sfx}(ctx->v[{rn}].{lane});"], True
+                return [f"{{ {ft} _r = fabs{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
             if opcode == 2:
-                return [f"ctx->v[{rd}].{lane} = -ctx->v[{rn}].{lane};"], True
+                return [f"{{ {ft} _r = -ctx->v[{rn}].{lane}; {clr}ctx->v[{rd}].{lane} = _r; }}"], True
             if opcode == 3:
-                return [f"ctx->v[{rd}].{lane} = sqrt{sfx}(ctx->v[{rn}].{lane});"], True
+                return [f"{{ {ft} _r = sqrt{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
             if opcode == 4:  # FCVT Sd, Dn
                 return [f"{{ float _r = (float)ctx->v[{rn}].{lane}; ctx->v[{rd}].u64[0] = 0ull; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].f32[0] = _r; }}"], True
             if opcode == 5:  # FCVT Dd, Sn
                 return [f"{{ double _r = (double)ctx->v[{rn}].{lane}; ctx->v[{rd}].u64[1] = 0ull; ctx->v[{rd}].f64[0] = _r; }}"], True
-            if opcode in (8, 12, 14, 15):  # FRINTN/A/X/I
-                return [f"ctx->v[{rd}].{lane} = rint{sfx}(ctx->v[{rn}].{lane});"], True
+            if opcode in (8, 14, 15):  # FRINTN/X/I
+                return [f"{{ {ft} _r = rint{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
+            if opcode == 12:  # FRINTA
+                return [f"{{ {ft} _r = round{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
             if opcode == 9:  # FRINTP
-                return [f"ctx->v[{rd}].{lane} = ceil{sfx}(ctx->v[{rn}].{lane});"], True
+                return [f"{{ {ft} _r = ceil{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
             if opcode == 10:  # FRINTM
-                return [f"ctx->v[{rd}].{lane} = floor{sfx}(ctx->v[{rn}].{lane});"], True
+                return [f"{{ {ft} _r = floor{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
             if opcode == 11:  # FRINTZ
-                return [f"ctx->v[{rd}].{lane} = trunc{sfx}(ctx->v[{rn}].{lane});"], True
+                return [f"{{ {ft} _r = trunc{sfx}(ctx->v[{rn}].{lane}); {clr}ctx->v[{rd}].{lane} = _r; }}"], True
 
     # NEON / ASIMD
     simd_res = lift_simd(insn)
@@ -1520,24 +1585,503 @@ def lift_insn(va: int, insn: int, fn_start: int, fn_end: int,
     return [f"/* TODO unsupported AArch64 insn 0x{insn:08x} at 0x{va:016x} */"], False
 
 
-def lift_function(name: str, va_start: int, code: bytes,
-                  known_funcs: Dict[int, str]) -> Tuple[str, int, int]:
-    """Lift one function into C11 source. Returns (c_code, total_insns, supported_insns)."""
+class ElfImage:
+    """Lightweight read-only VA -> bytes view of an ELF64 AArch64 image (for jump tables & symbols)."""
+
+    def __init__(self, blob: bytes, va_bias: int = 0):
+        self.blob = blob
+        self.va_bias = va_bias
+        self.segments: List[Tuple[int, int, int]] = []  # (va_start, file_off, file_sz)
+        if len(blob) >= 64 and blob[:4] == b"\x7fELF" and blob[4] == 2 and blob[5] == 1:
+            e_phoff = struct.unpack_from("<Q", blob, 32)[0]
+            e_phentsize, e_phnum = struct.unpack_from("<HH", blob, 54)
+            for i in range(e_phnum):
+                off = e_phoff + i * e_phentsize
+                p_type, _p_flags, p_off, p_va, _p_pa, p_filesz, _p_memsz, _p_align = \
+                    struct.unpack_from("<IIQQQQQQ", blob, off)
+                if p_type == 1 and p_filesz > 0:
+                    self.segments.append((p_va + va_bias, p_off, p_filesz))
+
+    def read_bytes(self, va: int, size: int) -> Optional[bytes]:
+        for seg_va, seg_off, seg_sz in self.segments:
+            if seg_va <= va and (va + size) <= (seg_va + seg_sz):
+                rel = va - seg_va
+                return self.blob[seg_off + rel : seg_off + rel + size]
+        return None
+
+
+def _insn_reads_nzcv(insn: int) -> bool:
+    if (insn & 0xFF000010) == 0x54000000:  # B.cond
+        return True
+    if (insn & 0x1FE00800) == 0x1A800000:  # CSEL/CSINC/CSINV/CSNEG
+        return True
+    if (insn & 0x1FE00410) == 0x1A400000:  # CCMP/CCMN
+        return True
+    if (insn & 0x1FE0FC00) == 0x1A000000:  # ADC/ADCS/SBC/SBCS
+        return True
+    if (insn & 0x5F200C00) in (0x1E200400, 0x1E200C00):  # FCCMP/FCSEL
+        return True
+    return False
+
+
+def _insn_clobbers_nzcv_or_exits(insn: int) -> bool:
+    if (insn & 0xFFFFFC1F) in (0xD65F0000, 0xD61F0000, 0xD63F0000):  # RET/BR/BLR
+        return True
+    if (insn & 0x7C000000) == 0x14000000:  # B/BL (BL clobbers flags; B handled separately)
+        return ((insn >> 31) & 1) == 1
+    if (insn & 0x1F800000) == 0x11000000 and ((insn >> 29) & 1):  # ADDS/SUBS imm
+        return True
+    if (insn & 0x1F200000) == 0x0B000000 and ((insn >> 29) & 1):  # ADDS/SUBS shifted reg
+        return True
+    if (insn & 0x1FE00000) == 0x0B200000 and ((insn >> 29) & 1):  # ADDS/SUBS ext reg
+        return True
+    if (insn & 0x1F800000) == 0x12000000 and ((insn >> 29) & 3) == 3:  # ANDS imm
+        return True
+    if (insn & 0x1F000000) == 0x0A000000 and ((insn >> 29) & 3) == 3:  # ANDS/BICS reg
+        return True
+    if (insn & 0x5F203C07) == 0x1E202000:  # FCMP
+        return True
+    return False
+
+
+def _flags_live_from(insns: List[int], start_idx: int, fn_start: int, depth: int = 0) -> bool:
+    """Sound bounded forward check: True if PSTATE.NZCV might be read before overwrite/exit."""
+    if depth > 2:
+        return True
+    n = len(insns)
+    idx = start_idx
+    for _ in range(10):
+        if idx < 0 or idx >= n:
+            return False
+        ins = insns[idx]
+        if _insn_reads_nzcv(ins):
+            return True
+        if _insn_clobbers_nzcv_or_exits(ins):
+            return False
+        # Unconditional B inside function: follow once
+        if (ins & 0xFC000000) == 0x14000000:
+            imm26 = sign_extend(ins & 0x03FFFFFF, 26)
+            tgt = idx + imm26
+            if 0 <= tgt < n:
+                return _flags_live_from(insns, tgt, fn_start, depth + 1)
+            return False  # Tail-call out of function does not preserve NZCV
+        # CBZ/CBNZ/TBZ/TBNZ don't read NZCV, check both paths
+        if (ins & 0x7E000000) in (0x34000000, 0x36000000):
+            imm = sign_extend((ins >> 5) & (0x7FFFF if (ins & 0x7E000000) == 0x34000000 else 0x3FFF),
+                              19 if (ins & 0x7E000000) == 0x34000000 else 14)
+            tgt = idx + imm
+            if _flags_live_from(insns, tgt, fn_start, depth + 1):
+                return True
+        idx += 1
+    return True
+
+
+def _decode_cmp_like(insn: int) -> Optional[Tuple[str, int, str, str]]:
+    """If `insn` is a flag-setting compare with Rd=ZR (CMP/CMN/TST), return (kind, sf, lhs, rhs)."""
+    rd = insn & 0x1F
+    if rd != 31:
+        return None
+    # SUBS/ADDS (immediate): CMP / CMN
+    if (insn & 0x1F800000) == 0x11000000 and ((insn >> 29) & 1):
+        sf = (insn >> 31) & 1
+        sub = (insn >> 30) & 1
+        sh = (insn >> 22) & 3
+        imm12 = (insn >> 10) & 0xFFF
+        if sh == 1:
+            imm12 <<= 12
+        rn = (insn >> 5) & 0x1F
+        lhs = r_read(rn, True, sf)
+        rhs = f"0x{imm12:x}ull" if sf else f"0x{imm12:x}u"
+        return ("cmp" if sub else "cmn", sf, lhs, rhs)
+    # SUBS/ADDS (shifted register): CMP / CMN
+    if (insn & 0x1F200000) == 0x0B000000 and ((insn >> 29) & 1):
+        sf = (insn >> 31) & 1
+        sub = (insn >> 30) & 1
+        stype = (insn >> 22) & 3
+        rm = (insn >> 16) & 0x1F
+        imm6 = (insn >> 10) & 0x3F
+        rn = (insn >> 5) & 0x1F
+        lhs = r_read(rn, False, sf)
+        rhs = apply_shift(r_read(rm, False, sf), stype, imm6, sf)
+        return ("cmp" if sub else "cmn", sf, lhs, rhs)
+    # ANDS (immediate): TST
+    if (insn & 0x1F800000) == 0x12000000 and ((insn >> 29) & 3) == 3:
+        sf = (insn >> 31) & 1
+        N = (insn >> 22) & 1
+        immr = (insn >> 16) & 0x3F
+        imms = (insn >> 10) & 0x3F
+        imm = decode_bitmask_imm(sf, N, immr, imms)
+        if imm is not None:
+            rn = (insn >> 5) & 0x1F
+            lhs = r_read(rn, False, sf)
+            rhs = f"0x{imm:x}ull" if sf else f"0x{imm:x}u"
+            return ("tst", sf, lhs, rhs)
+    # ANDS (shifted register, non-inverted): TST
+    if (insn & 0x1F000000) == 0x0A000000 and ((insn >> 29) & 3) == 3 and ((insn >> 21) & 1) == 0:
+        sf = (insn >> 31) & 1
+        stype = (insn >> 22) & 3
+        rm = (insn >> 16) & 0x1F
+        imm6 = (insn >> 10) & 0x3F
+        rn = (insn >> 5) & 0x1F
+        lhs = r_read(rn, False, sf)
+        rhs = apply_shift(r_read(rm, False, sf), stype, imm6, sf)
+        return ("tst", sf, lhs, rhs)
+    return None
+
+
+def _fused_cond_expr(kind: str, sf: int, lhs: str, rhs: str, cond: int) -> Optional[str]:
+    """Return an exact native C boolean expression for (kind, cond), or None to fall back."""
+    st = "int64_t" if sf else "int32_t"
+    ut = "uint64_t" if sf else "uint32_t"
+    if kind == "cmp":
+        if cond == 0x0: return f"(({ut})({lhs}) == ({ut})({rhs}))"
+        if cond == 0x1: return f"(({ut})({lhs}) != ({ut})({rhs}))"
+        if cond == 0x2: return f"(({ut})({lhs}) >= ({ut})({rhs}))"
+        if cond == 0x3: return f"(({ut})({lhs}) < ({ut})({rhs}))"
+        if cond == 0x8: return f"(({ut})({lhs}) > ({ut})({rhs}))"
+        if cond == 0x9: return f"(({ut})({lhs}) <= ({ut})({rhs}))"
+        if cond == 0xA: return f"(({st})({lhs}) >= ({st})({rhs}))"
+        if cond == 0xB: return f"(({st})({lhs}) < ({st})({rhs}))"
+        if cond == 0xC: return f"(({st})({lhs}) > ({st})({rhs}))"
+        if cond == 0xD: return f"(({st})({lhs}) <= ({st})({rhs}))"
+        return None
+    if kind == "tst":
+        if cond == 0x0: return f"((({ut})({lhs}) & ({ut})({rhs})) == 0u)"
+        if cond == 0x1: return f"((({ut})({lhs}) & ({ut})({rhs})) != 0u)"
+        if cond == 0x4: return f"(({st})(({ut})({lhs}) & ({ut})({rhs})) < 0)"
+        if cond == 0x5: return f"(({st})(({ut})({lhs}) & ({ut})({rhs})) >= 0)"
+        return None
+    if kind == "cmn":
+        if cond == 0x0: return f"((({ut})({lhs}) + ({ut})({rhs})) == 0u)"
+        if cond == 0x1: return f"((({ut})({lhs}) + ({ut})({rhs})) != 0u)"
+        return None
+    return None
+
+
+def _recover_jump_table(insns: List[int], br_idx: int, va_start: int,
+                        code: bytes, elf_image: Optional[ElfImage]) -> Optional[List[int]]:
+    """Recover AArch64 PIC switch-table targets for `BR Xr` inside [va_start, fn_end)."""
     fn_end = va_start + len(code)
-    labels: Set[int] = set()
+    br_insn = insns[br_idx]
+    target_reg = (br_insn >> 5) & 0x1F
+    if target_reg == 31:
+        return None
+
+    # 1. Find ADD Xtarget, Xa, Xb (shifted or extended reg) within last 6 insns
+    add_idx = -1
+    add_rn = add_rm = -1
+    add_shift = 0
+    for k in range(br_idx - 1, max(-1, br_idx - 7), -1):
+        ins = insns[k]
+        if (ins & 0xFF200000) == 0x8B000000 and (ins & 0x1F) == target_reg:  # ADD Xd, Xn, Xm{, LSL #imm}
+            if ((ins >> 22) & 3) == 0:
+                add_idx = k
+                add_rn = (ins >> 5) & 0x1F
+                add_rm = (ins >> 16) & 0x1F
+                add_shift = (ins >> 10) & 0x3F
+                break
+        if (ins & 0xFFE00000) == 0x8B200000 and (ins & 0x1F) == target_reg:  # ADD Xd, Xn, Wm, UXTW/SXTW
+            add_idx = k
+            add_rn = (ins >> 5) & 0x1F
+            add_rm = (ins >> 16) & 0x1F
+            add_shift = (ins >> 10) & 7
+            break
+    if add_idx < 0:
+        return None
+
+    # 2. Find register-indexed table load writing one of (add_rn, add_rm)
+    ldr_idx = -1
+    table_reg = -1
+    idx_reg = -1
+    entry_size = 0
+    entry_signed = False
+    code_base_reg = -1
+    for k in range(add_idx - 1, max(-1, add_idx - 8), -1):
+        ins = insns[k]
+        if (ins & 0x3B200C00) == 0x38200800 and ((ins >> 26) & 1) == 0:
+            rt = ins & 0x1F
+            if rt == add_rn or rt == add_rm:
+                size = (ins >> 30) & 3
+                opc = (ins >> 22) & 3
+                if opc == 0:
+                    continue  # store, not load
+                if size == 2 and opc == 2:  # LDRSW
+                    entry_size, entry_signed = 4, True
+                elif size == 0 and opc == 1:  # LDRB
+                    entry_size, entry_signed = 1, False
+                elif size == 0 and opc in (2, 3):  # LDRSB
+                    entry_size, entry_signed = 1, True
+                elif size == 1 and opc == 1:  # LDRH
+                    entry_size, entry_signed = 2, False
+                elif size == 1 and opc in (2, 3):  # LDRSH
+                    entry_size, entry_signed = 2, True
+                elif size == 2 and opc == 1:  # LDR W
+                    entry_size, entry_signed = 4, False
+                else:
+                    continue
+                ldr_idx = k
+                table_reg = (ins >> 5) & 0x1F
+                idx_reg = (ins >> 16) & 0x1F
+                code_base_reg = add_rm if rt == add_rn else add_rn
+                break
+    if ldr_idx < 0:
+        return None
+
+    # Helper to resolve constant address in `reg` by backtracking ADRP+ADD / ADR (up to function start)
+    def resolve_const_addr(reg: int, before_idx: int) -> Optional[int]:
+        add_imm = 0
+        for k in range(before_idx - 1, -1, -1):
+            ins = insns[k]
+            va = va_start + k * 4
+            if (ins & 0x1F000000) == 0x10000000 and (ins & 0x1F) == reg:  # ADR / ADRP
+                op = (ins >> 31) & 1
+                immlo = (ins >> 29) & 3
+                immhi = (ins >> 5) & 0x7FFFF
+                imm = sign_extend((immhi << 2) | immlo, 21)
+                if op:
+                    return (((va & ~0xFFF) + (imm << 12)) + add_imm) & 0xFFFFFFFFFFFFFFFF
+                return ((va + imm) + add_imm) & 0xFFFFFFFFFFFFFFFF
+            if (ins & 0xFF800000) == 0x91000000 and (ins & 0x1F) == reg and ((ins >> 5) & 0x1F) == reg:
+                imm12 = (ins >> 10) & 0xFFF
+                if ((ins >> 22) & 3) == 1:
+                    imm12 <<= 12
+                add_imm += imm12
+        return None
+
+    table_va = resolve_const_addr(table_reg, ldr_idx)
+    if table_va is None:
+        return None
+    if code_base_reg == table_reg:
+        code_base_va = table_va
+    else:
+        code_base_va = resolve_const_addr(code_base_reg, add_idx)
+        if code_base_va is None:
+            return None
+
+    # 3. Find upper bound `CMP Widx, #max` + `B.HI` / `B.CS` (following MOV Widx, Wsrc alias)
+    idx_candidates = {idx_reg}
+    for k in range(ldr_idx - 1, max(-1, ldr_idx - 8), -1):
+        ins = insns[k]
+        # MOV Wd/Xd, Wm/Xm (ORR rd, ZR, rm)
+        if (ins & 0x7FE0FFE0) == 0x2A0003E0 and (ins & 0x1F) in idx_candidates:
+            idx_candidates.add((ins >> 16) & 0x1F)
+    n_entries = 0
+    for k in range(ldr_idx - 1, max(-1, ldr_idx - 20), -1):
+        ins = insns[k]
+        # SUBS WZR/XZR, Rn, #imm12
+        if (ins & 0x7F80001F) == 0x7100001F and ((ins >> 5) & 0x1F) in idx_candidates:
+            imm12 = (ins >> 10) & 0xFFF
+            if ((ins >> 22) & 3) == 1:
+                imm12 <<= 12
+            # Check next 1-3 insns for B.HI (8) or B.CS (2)
+            for j in range(k + 1, min(ldr_idx + 1, k + 4)):
+                bj = insns[j]
+                if (bj & 0xFF000010) == 0x54000000:
+                    c = bj & 0xF
+                    if c == 0x8:  # B.HI -> valid indices 0..imm12
+                        n_entries = imm12 + 1
+                        break
+                    if c == 0x2:  # B.CS -> valid indices 0..imm12-1
+                        n_entries = imm12
+                        break
+            if n_entries > 0:
+                break
+    if n_entries < 2 or n_entries > 2048:
+        return None
+
+    # 4. Read raw table bytes (either from ELF image or within current function code)
+    nbytes = n_entries * entry_size
+    raw = None
+    if va_start <= table_va and (table_va + nbytes) <= fn_end:
+        rel = table_va - va_start
+        raw = code[rel : rel + nbytes]
+    elif elf_image is not None:
+        raw = elf_image.read_bytes(table_va, nbytes)
+    if raw is None or len(raw) != nbytes:
+        return None
+
+    fmt_ch = {
+        (1, False): "B", (1, True): "b",
+        (2, False): "H", (2, True): "h",
+        (4, False): "I", (4, True): "i",
+    }[(entry_size, entry_signed)]
+    vals = struct.unpack(f"<{n_entries}{fmt_ch}", raw)
+    targets: Set[int] = set()
+    for v in vals:
+        t = (code_base_va + (v << add_shift)) & 0xFFFFFFFFFFFFFFFF
+        if not (va_start <= t < fn_end and (t & 3) == 0):
+            return None
+        targets.add(t)
+    return sorted(targets)
+
+
+def _collect_branch_targets(insns: List[int], va_start: int, fn_end: int) -> Set[int]:
+    """Pre-scan intra-function branch targets so peepholes never fuse across a label."""
+    targets: Set[int] = set()
+    for i, ins in enumerate(insns):
+        va = va_start + i * 4
+        if (ins & 0xFC000000) == 0x14000000:  # B
+            t = (va + sign_extend(ins & 0x03FFFFFF, 26) * 4) & 0xFFFFFFFFFFFFFFFF
+        elif (ins & 0xFF000010) == 0x54000000:  # B.cond
+            t = (va + sign_extend((ins >> 5) & 0x7FFFF, 19) * 4) & 0xFFFFFFFFFFFFFFFF
+        elif (ins & 0x7E000000) == 0x34000000:  # CBZ/CBNZ
+            t = (va + sign_extend((ins >> 5) & 0x7FFFF, 19) * 4) & 0xFFFFFFFFFFFFFFFF
+        elif (ins & 0x7E000000) == 0x36000000:  # TBZ/TBNZ
+            t = (va + sign_extend((ins >> 5) & 0x3FFF, 14) * 4) & 0xFFFFFFFFFFFFFFFF
+        else:
+            continue
+        if va_start <= t < fn_end:
+            targets.add(t)
+    return targets
+
+
+def lift_function(name: str, va_start: int, code: bytes,
+                  known_funcs: Dict[int, str],
+                  elf_image: Optional[ElfImage] = None,
+                  stub_policy: Optional[str] = None) -> Tuple[str, int, int]:
+    """Lift one function into compact C11 source. Returns (c_code, total_insns, supported_insns)."""
+    total = len(code) // 4
+    if stub_policy is not None:
+        body = {
+            "ret_void": "return;",
+            "ret_0": "ctx->x[0] = 0ull; return;",
+            "ret_1": "ctx->x[0] = 1ull; return;",
+            "ret_minus1": "ctx->x[0] = ~0ull; return;",
+        }.get(stub_policy, "return;")
+        return f"void {name}(Va64CpuCtx *restrict ctx) {{ (void)ctx; {body} }}", total, total
+
+    fn_end = va_start + len(code)
+    insns = list(struct.unpack(f"<{total}I", code[: total * 4])) if total else []
+    labels: Set[int] = _collect_branch_targets(insns, va_start, fn_end)
+
+    # Pre-pass: recover intra-function jump tables for BR Xn
+    jump_tables: Dict[int, List[int]] = {}
+    for i, ins in enumerate(insns):
+        if (ins & 0xFFFFFC1F) == 0xD61F0000:
+            jt = _recover_jump_table(insns, i, va_start, code, elf_image)
+            if jt:
+                jump_tables[i] = jt
+                labels.update(jt)
+
     decoded: List[Tuple[int, List[str]]] = []
     supported = 0
-    total = len(code) // 4
-
-    for i in range(total):
+    i = 0
+    while i < total:
         va = va_start + i * 4
-        insn = struct.unpack_from("<I", code, i * 4)[0]
+        insn = insns[i]
+
+        # Jump-table BR Xn -> native C switch (compiles to Thumb-2 TBB/TBH)
+        if i in jump_tables:
+            rn = (insn >> 5) & 0x1F
+            cases = [f"case 0x{t:016x}ull: goto L_{t:016x};" for t in jump_tables[i]]
+            stmts = [
+                f"ctx->pc = {r_read(rn, False, 1)};",
+                "switch (ctx->pc) { " + " ".join(cases) + " default: va64_b64(ctx, ctx->pc); return; }",
+            ]
+            decoded.append((va, stmts))
+            supported += 1
+            i += 1
+            continue
+
+        # Peephole A: ADRP Xd, page + ADD Xd, Xd, #imm12 -> single constant assignment
+        if i + 1 < total and (va + 4) not in labels and (insn & 0x9F000000) == 0x90000000:
+            rd = insn & 0x1F
+            nxt = insns[i + 1]
+            if rd != 31 and (nxt & 0xFF800000) == 0x91000000 and (nxt & 0x1F) == rd and ((nxt >> 5) & 0x1F) == rd:
+                immlo = (insn >> 29) & 3
+                immhi = (insn >> 5) & 0x7FFFF
+                page = ((va & ~0xFFF) + (sign_extend((immhi << 2) | immlo, 21) << 12)) & 0xFFFFFFFFFFFFFFFF
+                imm12 = (nxt >> 10) & 0xFFF
+                if ((nxt >> 22) & 3) == 1:
+                    imm12 <<= 12
+                val = (page + imm12) & 0xFFFFFFFFFFFFFFFF
+                decoded.append((va, [r_write(rd, f"0x{val:016x}ull", False, 1)]))
+                supported += 2
+                i += 2
+                continue
+            # ADRP Xd, page + LDR Xd/Wd, [Xd, #uimm] (self-overwriting GOT/global load)
+            if rd != 31 and (nxt & 0x3B000000) == 0x39000000 and ((nxt >> 26) & 1) == 0:
+                n_opc = (nxt >> 22) & 3
+                n_rn = (nxt >> 5) & 0x1F
+                n_rt = nxt & 0x1F
+                if n_opc == 1 and n_rn == rd and n_rt == rd:
+                    immlo = (insn >> 29) & 3
+                    immhi = (insn >> 5) & 0x7FFFF
+                    page = ((va & ~0xFFF) + (sign_extend((immhi << 2) | immlo, 21) << 12)) & 0xFFFFFFFFFFFFFFFF
+                    n_size = (nxt >> 30) & 3
+                    n_imm12 = (nxt >> 10) & 0xFFF
+                    ea_val = (page + (n_imm12 << n_size)) & 0xFFFFFFFFFFFFFFFF
+                    stmt = emit_mem_op(n_size, 0, 1, n_rt, f"0x{ea_val:016x}ull")
+                    if stmt is not None:
+                        decoded.append((va, [stmt]))
+                        supported += 2
+                        i += 2
+                        continue
+
+        # Peephole B: CMP/CMN/TST + B.cond or CSEL/CSINC/CSINV/CSNEG when flags are dead after
+        if i + 1 < total and (va + 4) not in labels:
+            cmp_info = _decode_cmp_like(insn)
+            if cmp_info is not None:
+                kind, c_sf, c_lhs, c_rhs = cmp_info
+                nxt = insns[i + 1]
+                # Case B1: CMP/CMN/TST + B.cond
+                if (nxt & 0xFF000010) == 0x54000000:
+                    cond = nxt & 0xF
+                    expr = _fused_cond_expr(kind, c_sf, c_lhs, c_rhs, cond)
+                    if expr is not None:
+                        imm19 = sign_extend((nxt >> 5) & 0x7FFFF, 19) * 4
+                        tgt_va = ((va + 4) + imm19) & 0xFFFFFFFFFFFFFFFF
+                        tgt_idx = (tgt_va - va_start) // 4 if (va_start <= tgt_va < fn_end) else -1
+                        live = _flags_live_from(insns, i + 2, va_start)
+                        if not live and tgt_idx >= 0:
+                            live = _flags_live_from(insns, tgt_idx, va_start)
+                        if not live:
+                            if va_start <= tgt_va < fn_end:
+                                labels.add(tgt_va)
+                                bstmt = f"goto L_{tgt_va:016x};"
+                            elif tgt_va in known_funcs:
+                                bstmt = f"{known_funcs[tgt_va]}(ctx); return;"
+                            elif tgt_va < 0x100000000:
+                                bstmt = f"va64_b32(ctx, 0x{tgt_va:x}u); return;"
+                            else:
+                                bstmt = f"va64_b64(ctx, 0x{tgt_va:016x}ull); return;"
+                            decoded.append((va, [f"if {expr} {{ {bstmt} }}"]))
+                            supported += 2
+                            i += 2
+                            continue
+                # Case B2: CMP/CMN/TST + CSEL/CSINC/CSINV/CSNEG
+                if (nxt & 0x1FE00800) == 0x1A800000:
+                    cond = (nxt >> 12) & 0xF
+                    expr = _fused_cond_expr(kind, c_sf, c_lhs, c_rhs, cond)
+                    if expr is not None and not _flags_live_from(insns, i + 2, va_start):
+                        s_sf = (nxt >> 31) & 1
+                        s_op = (nxt >> 30) & 1
+                        s_rm = (nxt >> 16) & 0x1F
+                        s_op2 = (nxt >> 10) & 3
+                        s_rn = (nxt >> 5) & 0x1F
+                        s_rd = nxt & 0x1F
+                        a = r_read(s_rn, False, s_sf)
+                        b = r_read(s_rm, False, s_sf)
+                        if s_op == 0 and s_op2 == 0:
+                            else_e = b
+                        elif s_op == 0 and s_op2 == 1:
+                            else_e = f"({b} + 1u)"
+                        elif s_op == 1 and s_op2 == 0:
+                            else_e = f"(~({b}))"
+                        else:
+                            else_e = f"(-({b}))"
+                        decoded.append((va, [r_write(s_rd, f"({expr} ? ({a}) : ({else_e}))", False, s_sf)]))
+                        supported += 2
+                        i += 2
+                        continue
+
         stmts, ok = lift_insn(va, insn, va_start, fn_end, known_funcs, labels)
         if ok:
             supported += 1
         decoded.append((va, stmts))
+        i += 1
 
-    out: List[str] = [f"void {name}(Va64CpuCtx *ctx) {{"]
+    out: List[str] = [f"void {name}(Va64CpuCtx *restrict ctx) {{"]
     for va, stmts in decoded:
         if va in labels:
             out.append(f"L_{va:016x}:")
@@ -1566,10 +2110,13 @@ def parse_elf64_aarch64(blob: bytes) -> List[Tuple[str, int, bytes]]:
 
     def va_to_bytes(va: int, size: int) -> Optional[bytes]:
         for s in sections:
-            sh_addr, sh_offset, sh_size = s[3], s[4], s[5]
-            if sh_addr <= va and (va + size) <= (sh_addr + sh_size) and sh_offset + size <= len(blob):
+            sh_type, sh_addr, sh_offset, sh_size = s[1], s[3], s[4], s[5]
+            if sh_type == 8:  # SHT_NOBITS
+                continue
+            if sh_addr <= va and (va + size) <= (sh_addr + sh_size):
                 rel = va - sh_addr
-                return blob[sh_offset + rel : sh_offset + rel + size]
+                if sh_offset + rel + size <= len(blob):
+                    return blob[sh_offset + rel : sh_offset + rel + size]
         return None
 
     funcs: Dict[int, Tuple[str, bytes]] = {}
@@ -1593,6 +2140,30 @@ def parse_elf64_aarch64(blob: bytes) -> List[Tuple[str, int, bytes]]:
                     funcs[st_value] = (cname, code)
 
     return [(v[0], va, v[1]) for va, v in sorted(funcs.items())]
+
+
+def extract_symbols_from_json(blob: bytes, syms_json: Path,
+                              elf_base: int = 0) -> Tuple[List[Tuple[str, int, bytes]], ElfImage]:
+    """Extract function code slices from an ELF64 image using an external JSON symbol list
+    `[{"va": int|hexstr, "size": int, "name": str}, ...]`. `va` is the guest VA (including `elf_base`)."""
+    elf_img = ElfImage(blob, va_bias=elf_base)
+    raw_syms = json.loads(syms_json.read_text(encoding="utf-8"))
+    funcs: Dict[int, Tuple[str, bytes]] = {}
+    for idx, entry in enumerate(raw_syms):
+        va = int(entry["va"], 0) if isinstance(entry["va"], str) else int(entry["va"])
+        sz = int(entry["size"])
+        if sz < 4 or (sz % 4) != 0:
+            continue
+        code = elf_img.read_bytes(va, sz)
+        if code is None:
+            continue
+        raw_name = str(entry.get("name", ""))
+        safe = "".join(ch if (ch.isalnum() or ch == "_") else "_" for ch in raw_name)[:64]
+        cname = f"va64_fn_{va:016x}" if not safe else f"va64_fn_{safe}_{va:x}"
+        if cname[0].isdigit():
+            cname = f"va64_fn_{idx}_{va:x}"
+        funcs[va] = (cname, code)
+    return [(v[0], va, v[1]) for va, v in sorted(funcs.items())], elf_img
 
 
 def audit_elf_coverage(blob: bytes, max_samples: int = 250000) -> Dict[str, dict]:
@@ -1648,8 +2219,12 @@ def audit_elf_coverage(blob: bytes, max_samples: int = 250000) -> Dict[str, dict
     return report
 
 
-def emit_translation_unit(funcs: List[Tuple[str, int, bytes]], shard_name: str) -> Tuple[str, Dict[str, int]]:
+def emit_translation_unit(funcs: List[Tuple[str, int, bytes]], shard_name: str,
+                          elf_image: Optional[ElfImage] = None,
+                          stubs: Optional[Dict[int, str]] = None,
+                          emit_prx_module: bool = False) -> Tuple[str, Dict[str, int]]:
     known = {va: name for name, va, _ in funcs}
+    stubs = stubs or {}
     parts: List[str] = [
         "/* Auto-generated by VitaA64 va64_lift.py (clean-room MIT) */",
         "#include <vitaa64/vitaa64.h>",
@@ -1657,13 +2232,17 @@ def emit_translation_unit(funcs: List[Tuple[str, int, bytes]], shard_name: str) 
         "",
     ]
     for name, _, _ in funcs:
-        parts.append(f"void {name}(Va64CpuCtx *ctx);")
+        parts.append(f"void {name}(Va64CpuCtx *restrict ctx);")
     parts.append("")
 
     total_insns = 0
     supported_insns = 0
+    stubbed_funcs = 0
     for name, va, code in funcs:
-        src, tot, sup = lift_function(name, va, code, known)
+        policy = stubs.get(va)
+        if policy is not None:
+            stubbed_funcs += 1
+        src, tot, sup = lift_function(name, va, code, known, elf_image=elf_image, stub_policy=policy)
         total_insns += tot
         supported_insns += sup
         parts.append(src)
@@ -1674,11 +2253,47 @@ def emit_translation_unit(funcs: List[Tuple[str, int, bytes]], shard_name: str) 
         parts.append(f"    {{ 0x{va:016x}ull, {name} }},")
     parts.append("};")
     parts.append(f"const uint32_t {shard_name}_dispatch_count = {len(funcs)}u;")
+
+    if emit_prx_module:
+        parts.extend([
+            "",
+            "#ifndef VITAA64_HOST_ONLY",
+            "#include <psp2/kernel/modulemgr.h>",
+            "int module_start(SceSize argc, const void *args);",
+            "int _start(SceSize argc, const void *args) __attribute__((weak, alias(\"module_start\")));",
+            "int module_start(SceSize argc, const void *args) {",
+            "    if (argc >= sizeof(Va64ShardBootArg) && args) {",
+            "        const Va64ShardBootArg *boot = (const Va64ShardBootArg *)args;",
+            f"        if (boot->bind_table) boot->bind_table(boot->mgr, boot->shard_id, {shard_name}_dispatch, {shard_name}_dispatch_count);",
+            "    }",
+            "    return SCE_KERNEL_START_SUCCESS;",
+            "}",
+            "int module_stop(SceSize argc, const void *args) {",
+            "    (void)argc; (void)args;",
+            "    return SCE_KERNEL_STOP_SUCCESS;",
+            "}",
+            "#endif",
+        ])
+
     return "\n".join(parts) + "\n", {
         "functions": len(funcs),
+        "stubbed_functions": stubbed_funcs,
         "total_insns": total_insns,
         "supported_insns": supported_insns,
     }
+
+
+def _load_stubs_json(path: Path) -> Dict[int, str]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    out: Dict[int, str] = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            out[int(k, 0)] = str(v)
+    elif isinstance(raw, list):
+        for item in raw:
+            va = int(item["va"], 0) if isinstance(item["va"], str) else int(item["va"])
+            out[va] = str(item.get("policy", "ret_void"))
+    return out
 
 
 def main() -> int:
@@ -1689,6 +2304,14 @@ def main() -> int:
                     help="Treat input as raw AArch64 code at this guest base VA")
     ap.add_argument("--fn-name", default="va64_lifted_entry", help="Function name for --raw-va mode")
     ap.add_argument("--shard-name", default="va64_shard_0", help="Dispatch table symbol prefix")
+    ap.add_argument("--symbols-json", type=Path, default=None,
+                    help="External JSON list of {va, size, name} to lift from stripped ELF64")
+    ap.add_argument("--stubs-json", type=Path, default=None,
+                    help="Optional JSON map/list of VA -> stub policy (ret_void/ret_0/ret_1/ret_minus1)")
+    ap.add_argument("--elf-base", type=lambda s: int(s, 0), default=0,
+                    help="Guest VA bias added to ELF64 segment VAs when using --symbols-json")
+    ap.add_argument("--shard-module", action="store_true",
+                    help="Emit Vita PRX module_start/module_stop footer binding dispatch table")
     ap.add_argument("--stats-json", type=Path, default=None, help="Optional JSON stats output path")
     ap.add_argument("--coverage-only", action="store_true",
                     help="Audit executable section opcode coverage without emitting C11")
@@ -1708,18 +2331,25 @@ def main() -> int:
     if args.output is None:
         ap.error("-o/--output is required unless --coverage-only is set")
 
+    elf_image: Optional[ElfImage] = None
     if args.raw_va is not None:
         funcs = [(args.fn_name, args.raw_va, blob)]
+    elif args.symbols_json is not None:
+        funcs, elf_image = extract_symbols_from_json(blob, args.symbols_json, elf_base=args.elf_base)
     else:
         funcs = parse_elf64_aarch64(blob)
+        elf_image = ElfImage(blob, va_bias=0)
 
-    c_src, stats = emit_translation_unit(funcs, args.shard_name)
+    stubs = _load_stubs_json(args.stubs_json) if args.stubs_json is not None else {}
+    c_src, stats = emit_translation_unit(
+        funcs, args.shard_name, elf_image=elf_image, stubs=stubs, emit_prx_module=args.shard_module
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(c_src, encoding="utf-8")
     if args.stats_json:
         args.stats_json.write_text(json.dumps(stats, indent=2), encoding="utf-8")
     pct = (100.0 * stats["supported_insns"] / stats["total_insns"]) if stats["total_insns"] else 100.0
-    print(f"[va64_lift] lifted {stats['functions']} fn(s), {stats['supported_insns']}/{stats['total_insns']} insns ({pct:.1f}%) -> {args.output}")
+    print(f"[va64_lift] lifted {stats['functions']} fn(s) ({stats['stubbed_functions']} stubbed), {stats['supported_insns']}/{stats['total_insns']} insns ({pct:.1f}%) -> {args.output}")
     return 0
 
 

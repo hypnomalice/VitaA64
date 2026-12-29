@@ -2,6 +2,7 @@
 #ifndef VITAA64_SIMD_H
 #define VITAA64_SIMD_H
 
+#include "vitaa64_cpu.h"
 #include "vitaa64_types.h"
 #include <math.h>
 #include <string.h>
@@ -199,6 +200,705 @@ static inline Va64Vec128 va64_simd_fmla_f64(Va64Vec128 acc, Va64Vec128 a, Va64Ve
     Va64Vec128 r;
     r.f64[0] = acc.f64[0] + a.f64[0] * b.f64[0];
     r.f64[1] = acc.f64[1] + a.f64[1] * b.f64[1];
+    return r;
+}
+
+/* ============================================================================
+ * Additional ARMv7 NEON helpers (eliminate scalar loops in lifted code)
+ * ============================================================================ */
+
+static inline Va64Vec128 va64_simd_fabs_f32(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vabsq_f32(vld1q_f32(a.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = fabsf(a.f32[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fneg_f32(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vnegq_f32(vld1q_f32(a.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = -a.f32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fmax_f32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vmaxq_f32(vld1q_f32(a.f32), vld1q_f32(b.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = (a.f32[i] > b.f32[i]) ? a.f32[i] : b.f32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fmin_f32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vminq_f32(vld1q_f32(a.f32), vld1q_f32(b.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = (a.f32[i] < b.f32[i]) ? a.f32[i] : b.f32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fcmeq_f32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vceqq_f32(vld1q_f32(a.f32), vld1q_f32(b.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.f32[i] == b.f32[i]) ? 0xFFFFFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fcmge_f32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vcgeq_f32(vld1q_f32(a.f32), vld1q_f32(b.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.f32[i] >= b.f32[i]) ? 0xFFFFFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fcmgt_f32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vcgtq_f32(vld1q_f32(a.f32), vld1q_f32(b.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.f32[i] > b.f32[i]) ? 0xFFFFFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_scvtf_f32(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vcvtq_f32_s32(vld1q_s32(a.s32)));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = (float)a.s32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_ucvtf_f32(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vcvtq_f32_u32(vld1q_u32(a.u32)));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = (float)a.u32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fcvtzs_f32(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s32(r.s32, vcvtq_s32_f32(vld1q_f32(a.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.s32[i] = va64_fcvt_s32_f32(a.f32[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fcvtzu_f32(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vcvtq_u32_f32(vld1q_f32(a.f32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = va64_fcvt_u32_f32(a.f32[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fmul_n_f32(Va64Vec128 a, float s) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vmulq_n_f32(vld1q_f32(a.f32), s));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = a.f32[i] * s;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fmla_n_f32(Va64Vec128 acc, Va64Vec128 a, float s) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vmlaq_n_f32(vld1q_f32(acc.f32), vld1q_f32(a.f32), s));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = acc.f32[i] + a.f32[i] * s;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_fmls_n_f32(Va64Vec128 acc, Va64Vec128 a, float s) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_f32(r.f32, vmlsq_n_f32(vld1q_f32(acc.f32), vld1q_f32(a.f32), s));
+#else
+    for (int i = 0; i < 4; ++i) r.f32[i] = acc.f32[i] - a.f32[i] * s;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_dup_u8(uint8_t v) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vdupq_n_u8(v));
+#else
+    memset(r.u8, v, 16u);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_dup_u16(uint16_t v) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vdupq_n_u16(v));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = v;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_dup_u32(uint32_t v) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vdupq_n_u32(v));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = v;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_dup_u64(uint64_t v) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u64(r.u64, vdupq_n_u64(v));
+#else
+    r.u64[0] = v;
+    r.u64[1] = v;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_add_u8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vaddq_u8(vld1q_u8(a.u8), vld1q_u8(b.u8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (uint8_t)(a.u8[i] + b.u8[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_add_u16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vaddq_u16(vld1q_u16(a.u16), vld1q_u16(b.u16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (uint16_t)(a.u16[i] + b.u16[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_add_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vaddq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = a.u32[i] + b.u32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_add_u64(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u64(r.u64, vaddq_u64(vld1q_u64(a.u64), vld1q_u64(b.u64)));
+#else
+    r.u64[0] = a.u64[0] + b.u64[0];
+    r.u64[1] = a.u64[1] + b.u64[1];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_sub_u8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vsubq_u8(vld1q_u8(a.u8), vld1q_u8(b.u8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (uint8_t)(a.u8[i] - b.u8[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_sub_u16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vsubq_u16(vld1q_u16(a.u16), vld1q_u16(b.u16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (uint16_t)(a.u16[i] - b.u16[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_sub_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vsubq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = a.u32[i] - b.u32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_sub_u64(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u64(r.u64, vsubq_u64(vld1q_u64(a.u64), vld1q_u64(b.u64)));
+#else
+    r.u64[0] = a.u64[0] - b.u64[0];
+    r.u64[1] = a.u64[1] - b.u64[1];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_mul_u8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vmulq_u8(vld1q_u8(a.u8), vld1q_u8(b.u8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (uint8_t)(a.u8[i] * b.u8[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_mul_u16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vmulq_u16(vld1q_u16(a.u16), vld1q_u16(b.u16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (uint16_t)(a.u16[i] * b.u16[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_mul_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vmulq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = a.u32[i] * b.u32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_abs_s8(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s8(r.s8, vabsq_s8(vld1q_s8(a.s8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (a.s8[i] < 0) ? (uint8_t)(0u - a.u8[i]) : a.u8[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_abs_s16(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s16(r.s16, vabsq_s16(vld1q_s16(a.s16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (a.s16[i] < 0) ? (uint16_t)(0u - a.u16[i]) : a.u16[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_abs_s32(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s32(r.s32, vabsq_s32(vld1q_s32(a.s32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.s32[i] < 0) ? (0u - a.u32[i]) : a.u32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_neg_s8(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s8(r.s8, vnegq_s8(vld1q_s8(a.s8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (uint8_t)(0u - a.u8[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_neg_s16(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s16(r.s16, vnegq_s16(vld1q_s16(a.s16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (uint16_t)(0u - a.u16[i]);
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_neg_s32(Va64Vec128 a) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s32(r.s32, vnegq_s32(vld1q_s32(a.s32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = 0u - a.u32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_smax_s8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s8(r.s8, vmaxq_s8(vld1q_s8(a.s8), vld1q_s8(b.s8)));
+#else
+    for (int i = 0; i < 16; ++i) r.s8[i] = (a.s8[i] > b.s8[i]) ? a.s8[i] : b.s8[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_smax_s16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s16(r.s16, vmaxq_s16(vld1q_s16(a.s16), vld1q_s16(b.s16)));
+#else
+    for (int i = 0; i < 8; ++i) r.s16[i] = (a.s16[i] > b.s16[i]) ? a.s16[i] : b.s16[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_smax_s32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s32(r.s32, vmaxq_s32(vld1q_s32(a.s32), vld1q_s32(b.s32)));
+#else
+    for (int i = 0; i < 4; ++i) r.s32[i] = (a.s32[i] > b.s32[i]) ? a.s32[i] : b.s32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_smin_s8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s8(r.s8, vminq_s8(vld1q_s8(a.s8), vld1q_s8(b.s8)));
+#else
+    for (int i = 0; i < 16; ++i) r.s8[i] = (a.s8[i] < b.s8[i]) ? a.s8[i] : b.s8[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_smin_s16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s16(r.s16, vminq_s16(vld1q_s16(a.s16), vld1q_s16(b.s16)));
+#else
+    for (int i = 0; i < 8; ++i) r.s16[i] = (a.s16[i] < b.s16[i]) ? a.s16[i] : b.s16[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_smin_s32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_s32(r.s32, vminq_s32(vld1q_s32(a.s32), vld1q_s32(b.s32)));
+#else
+    for (int i = 0; i < 4; ++i) r.s32[i] = (a.s32[i] < b.s32[i]) ? a.s32[i] : b.s32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_umax_u8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vmaxq_u8(vld1q_u8(a.u8), vld1q_u8(b.u8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (a.u8[i] > b.u8[i]) ? a.u8[i] : b.u8[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_umax_u16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vmaxq_u16(vld1q_u16(a.u16), vld1q_u16(b.u16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (a.u16[i] > b.u16[i]) ? a.u16[i] : b.u16[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_umax_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vmaxq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.u32[i] > b.u32[i]) ? a.u32[i] : b.u32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_umin_u8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vminq_u8(vld1q_u8(a.u8), vld1q_u8(b.u8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (a.u8[i] < b.u8[i]) ? a.u8[i] : b.u8[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_umin_u16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vminq_u16(vld1q_u16(a.u16), vld1q_u16(b.u16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (a.u16[i] < b.u16[i]) ? a.u16[i] : b.u16[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_umin_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vminq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.u32[i] < b.u32[i]) ? a.u32[i] : b.u32[i];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmeq_u8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vceqq_u8(vld1q_u8(a.u8), vld1q_u8(b.u8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (a.u8[i] == b.u8[i]) ? 0xFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmeq_u16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vceqq_u16(vld1q_u16(a.u16), vld1q_u16(b.u16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (a.u16[i] == b.u16[i]) ? 0xFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmeq_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vceqq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.u32[i] == b.u32[i]) ? 0xFFFFFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmgt_s8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vcgtq_s8(vld1q_s8(a.s8), vld1q_s8(b.s8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (a.s8[i] > b.s8[i]) ? 0xFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmgt_s16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vcgtq_s16(vld1q_s16(a.s16), vld1q_s16(b.s16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (a.s16[i] > b.s16[i]) ? 0xFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmgt_s32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vcgtq_s32(vld1q_s32(a.s32), vld1q_s32(b.s32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.s32[i] > b.s32[i]) ? 0xFFFFFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmge_s8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vcgeq_s8(vld1q_s8(a.s8), vld1q_s8(b.s8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (a.s8[i] >= b.s8[i]) ? 0xFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmge_s16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vcgeq_s16(vld1q_s16(a.s16), vld1q_s16(b.s16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (a.s16[i] >= b.s16[i]) ? 0xFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmge_s32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vcgeq_s32(vld1q_s32(a.s32), vld1q_s32(b.s32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.s32[i] >= b.s32[i]) ? 0xFFFFFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmhi_u8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vcgtq_u8(vld1q_u8(a.u8), vld1q_u8(b.u8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (a.u8[i] > b.u8[i]) ? 0xFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmhi_u16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vcgtq_u16(vld1q_u16(a.u16), vld1q_u16(b.u16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (a.u16[i] > b.u16[i]) ? 0xFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmhi_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vcgtq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.u32[i] > b.u32[i]) ? 0xFFFFFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmhs_u8(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u8(r.u8, vcgeq_u8(vld1q_u8(a.u8), vld1q_u8(b.u8)));
+#else
+    for (int i = 0; i < 16; ++i) r.u8[i] = (a.u8[i] >= b.u8[i]) ? 0xFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmhs_u16(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u16(r.u16, vcgeq_u16(vld1q_u16(a.u16), vld1q_u16(b.u16)));
+#else
+    for (int i = 0; i < 8; ++i) r.u16[i] = (a.u16[i] >= b.u16[i]) ? 0xFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_cmhs_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    vst1q_u32(r.u32, vcgeq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32)));
+#else
+    for (int i = 0; i < 4; ++i) r.u32[i] = (a.u32[i] >= b.u32[i]) ? 0xFFFFFFFFu : 0u;
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_zip1_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    uint32x4x2_t z = vzipq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32));
+    vst1q_u32(r.u32, z.val[0]);
+#else
+    r.u32[0] = a.u32[0]; r.u32[1] = b.u32[0];
+    r.u32[2] = a.u32[1]; r.u32[3] = b.u32[1];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_zip2_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    uint32x4x2_t z = vzipq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32));
+    vst1q_u32(r.u32, z.val[1]);
+#else
+    r.u32[0] = a.u32[2]; r.u32[1] = b.u32[2];
+    r.u32[2] = a.u32[3]; r.u32[3] = b.u32[3];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_uzp1_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    uint32x4x2_t z = vuzpq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32));
+    vst1q_u32(r.u32, z.val[0]);
+#else
+    r.u32[0] = a.u32[0]; r.u32[1] = a.u32[2];
+    r.u32[2] = b.u32[0]; r.u32[3] = b.u32[2];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_uzp2_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    uint32x4x2_t z = vuzpq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32));
+    vst1q_u32(r.u32, z.val[1]);
+#else
+    r.u32[0] = a.u32[1]; r.u32[1] = a.u32[3];
+    r.u32[2] = b.u32[1]; r.u32[3] = b.u32[3];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_trn1_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    uint32x4x2_t z = vtrnq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32));
+    vst1q_u32(r.u32, z.val[0]);
+#else
+    r.u32[0] = a.u32[0]; r.u32[1] = b.u32[0];
+    r.u32[2] = a.u32[2]; r.u32[3] = b.u32[2];
+#endif
+    return r;
+}
+
+static inline Va64Vec128 va64_simd_trn2_u32(Va64Vec128 a, Va64Vec128 b) {
+    Va64Vec128 r;
+#if VA64_HAS_NEON
+    uint32x4x2_t z = vtrnq_u32(vld1q_u32(a.u32), vld1q_u32(b.u32));
+    vst1q_u32(r.u32, z.val[1]);
+#else
+    r.u32[0] = a.u32[1]; r.u32[1] = b.u32[1];
+    r.u32[2] = a.u32[3]; r.u32[3] = b.u32[3];
+#endif
     return r;
 }
 

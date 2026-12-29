@@ -9,8 +9,53 @@
 extern "C" {
 #endif
 
-/* Safe unaligned guest memory loads/stores via VitaA64's 4 KiB software TLB.
- * Uses memcpy so GCC compiles to optimal ARMv7 LDR/STR/LDRD/STRD with zero strict-aliasing UB. */
+/* ============================================================================
+ * Out-of-line compact memory & atomic helpers (Thumb-2 code-size optimized)
+ * Parameter ordering `(ctx, u32_arg, u64_va)` packs cleanly into ARM EABI r0, r1, r2:r3
+ * with zero stack spills. Thread-safe via per-ctx 4 KiB TLB.
+ * ============================================================================ */
+
+uint8_t    va64_mem_ld8(Va64CpuCtx *ctx, uint64_t va);
+uint16_t   va64_mem_ld16(Va64CpuCtx *ctx, uint64_t va);
+uint32_t   va64_mem_ld32(Va64CpuCtx *ctx, uint64_t va);
+uint64_t   va64_mem_ld64(Va64CpuCtx *ctx, uint64_t va);
+int64_t    va64_mem_lds8(Va64CpuCtx *ctx, uint64_t va);
+int64_t    va64_mem_lds16(Va64CpuCtx *ctx, uint64_t va);
+int64_t    va64_mem_lds32(Va64CpuCtx *ctx, uint64_t va);
+float      va64_mem_ldf32(Va64CpuCtx *ctx, uint64_t va);
+double     va64_mem_ldf64(Va64CpuCtx *ctx, uint64_t va);
+Va64Vec128 va64_mem_ld128(Va64CpuCtx *ctx, uint64_t va);
+
+void va64_mem_st8(Va64CpuCtx *ctx, uint32_t v, uint64_t va);
+void va64_mem_st16(Va64CpuCtx *ctx, uint32_t v, uint64_t va);
+void va64_mem_st32(Va64CpuCtx *ctx, uint32_t v, uint64_t va);
+void va64_mem_st64(Va64CpuCtx *ctx, uint64_t va, uint64_t v);
+void va64_mem_st64_r(Va64CpuCtx *ctx, uint32_t rt, uint64_t va);
+void va64_mem_stf32(Va64CpuCtx *ctx, float f, uint64_t va);
+void va64_mem_stf64(Va64CpuCtx *ctx, uint64_t va, double d);
+void va64_mem_st128_v(Va64CpuCtx *ctx, uint32_t vt, uint64_t va);
+void va64_mem_ld128_v(Va64CpuCtx *ctx, uint32_t vt, uint64_t va);
+
+/* Pair load/store helpers (regs = rt | (rt2 << 8); 31 = XZR). Single TLB lookup on same page. */
+void va64_mem_ldp64(Va64CpuCtx *ctx, uint32_t regs, uint64_t va);
+void va64_mem_stp64(Va64CpuCtx *ctx, uint32_t regs, uint64_t va);
+void va64_mem_ldp32(Va64CpuCtx *ctx, uint32_t regs, uint64_t va);
+void va64_mem_ldpsw(Va64CpuCtx *ctx, uint32_t regs, uint64_t va);
+void va64_mem_stp32(Va64CpuCtx *ctx, uint32_t regs, uint64_t va);
+void va64_mem_ldp_v(Va64CpuCtx *ctx, uint32_t regs_and_opc, uint64_t va);
+void va64_mem_stp_v(Va64CpuCtx *ctx, uint32_t regs_and_opc, uint64_t va);
+
+/* Real AArch64 exclusive / acquire-release atomic memory operations (Cortex-A9 ldrex/strex). */
+uint64_t va64_mem_ldxr(Va64CpuCtx *ctx, uint32_t size, uint64_t va);
+uint32_t va64_mem_stxr(Va64CpuCtx *ctx, uint32_t size, uint64_t va, uint64_t val);
+uint64_t va64_mem_ldar(Va64CpuCtx *ctx, uint32_t size, uint64_t va);
+void     va64_mem_stlr(Va64CpuCtx *ctx, uint32_t size, uint64_t va, uint64_t val);
+void     va64_mem_ldxp(Va64CpuCtx *ctx, uint32_t regs_and_sf, uint64_t va);
+uint32_t va64_mem_stxp(Va64CpuCtx *ctx, uint32_t regs_and_sf, uint64_t va);
+
+/* ============================================================================
+ * Legacy inline arena-only load/store helpers (for direct host/kernel usage)
+ * ============================================================================ */
 
 static inline uint8_t va64_ld8(Va64Arena *arena, uint64_t va) {
     const void *p = va64_arena_translate_fast(arena, va);

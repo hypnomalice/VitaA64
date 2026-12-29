@@ -11,14 +11,14 @@ extern "C" {
 #endif
 
 #define VITAA64_VERSION_MAJOR 1
-#define VITAA64_VERSION_MINOR 0
+#define VITAA64_VERSION_MINOR 1
 #define VITAA64_VERSION_PATCH 0
 
-#define VA64_MAX_SEGMENTS      16u
+#define VA64_MAX_SEGMENTS      64u
 #define VA64_TLB_ENTRIES       256u /* Direct-mapped 4 KiB page TLB (power of 2) */
 #define VA64_TLB_PAGE_SHIFT    12u
 #define VA64_TLB_PAGE_SIZE     (1u << VA64_TLB_PAGE_SHIFT)
-#define VA64_MAX_SHARDS        64u
+#define VA64_MAX_SHARDS        128u
 #define VA64_DEFAULT_MAX_LOADED_SHARDS 4u
 
 /* AArch64 PSTATE NZCV flag bits (stored in bits [31:28], matching hardware NZCV register) */
@@ -63,22 +63,51 @@ typedef union {
     double   f64[2];
 } Va64Vec128;
 
+#define VA64_TLB_INVALID_PAGE 0xFFFFFFFFu
+
+typedef struct {
+    uint32_t guest_page; /* guest_va >> 12 (VA64_TLB_INVALID_PAGE = invalid; covers 44-bit VA) */
+    uint8_t *host_page;
+} Va64TlbEntry;
+
 typedef struct Va64Arena Va64Arena;
 typedef struct Va64PrxManager Va64PrxManager;
 
-/* Complete AArch64 thread execution context */
+/** Stack-allocated frame linked onto Va64CpuCtx::call_frame for unwind-safe PRX active_calls. */
+typedef struct Va64CallFrame {
+    struct Va64CallFrame *prev;
+    Va64PrxManager       *mgr;
+    void                 *shard;
+} Va64CallFrame;
+
+/* Complete AArch64 thread execution context (one per thread; zero-init safe).
+ * Hot fields (nzcv, tlb_gen, sp, arena, prx, stack window, x[0..7]) are packed into
+ * offsets 0..103 on 32-bit ARMv7 so lifted Thumb-2 code uses 16-bit immediate offsets. */
 typedef struct {
-    uint64_t        x[31];      /* X0..X30 (X30 = LR; XZR is always 0) */
-    uint64_t        sp;         /* SP_EL0 */
-    uint64_t        pc;         /* Guest PC (used for indirect branches & diagnostics) */
-    uint32_t        nzcv;       /* PSTATE flags in bits [31:28] */
-    uint32_t        fpcr;
-    uint32_t        fpsr;
-    uint32_t        reserved;
-    uint64_t        tpidr_el0;  /* Thread-local storage pointer (Bionic/glibc/IL2CPP TLS) */
-    Va64Vec128      v[32];      /* V0..V31 128-bit ASIMD registers */
+    uint32_t        nzcv;       /* PSTATE flags in bits [31:28] (offset 0) */
+    uint32_t        tlb_gen;    /* Synced against arena->tlb_gen (0 forces initial flush) */
+    uint64_t        sp;         /* SP_EL0 (offset 8) */
     Va64Arena      *arena;      /* Active 64->32 segmented pointer arena */
     Va64PrxManager *prx;        /* Active demand-paged PRX shard manager (optional) */
+    /* Contiguous guest stack-window fast path (auto-populated from SP segment or set explicitly) */
+    uint8_t        *stack_host; /* Host base for [stack_va_lo, stack_va_lo + stack_size) */
+    uint32_t        stack_size; /* Byte length of contiguous stack window (0 = disabled) */
+    uint64_t        stack_va_lo;/* Base guest VA of contiguous stack window */
+    uint64_t        x[31];      /* X0..X30 (X30 = LR; XZR is always 0; X0..X7 in offset 40..103) */
+    uint64_t        pc;         /* Guest PC (used for indirect branches & diagnostics) */
+    uint64_t        tpidr_el0;  /* Thread-local storage pointer (Bionic/glibc/IL2CPP TLS) */
+    uint32_t        fpcr;
+    uint32_t        fpsr;
+    uint32_t        excl_size;  /* 0 = no active reservation; 1/2/4/8/16 = active bytes */
+    uint32_t        exc_pending;/* Non-zero when a guest exception is propagating */
+    /* Exclusive monitor state for AArch64 LDXR/STXR/LDXP/STXP/CLREX */
+    uint64_t        excl_va;
+    uint64_t        excl_val;
+    uint64_t        excl_val2;
+    Va64CallFrame  *call_frame; /* Head of active PRX dispatch call frames for unwind safety */
+    Va64Vec128      v[32];      /* V0..V31 128-bit ASIMD registers */
+    /* Per-thread lock-free 4 KiB software TLB (invalidated lazily via tlb_gen) */
+    Va64TlbEntry    tlb[VA64_TLB_ENTRIES];
 } Va64CpuCtx;
 
 /** Signature of a statically lifted AArch64 guest function compiled for ARMv7/Thumb-2. */

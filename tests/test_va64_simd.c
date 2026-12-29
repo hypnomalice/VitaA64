@@ -38,6 +38,23 @@ int main(void) {
     Va64Vec128 dr = va64_simd_fmla_f64(d2, d0, d1);
     VA64_CHECK(fabs(dr.f64[0] - 6.5) < 1e-12 && fabs(dr.f64[1] - 5.0) < 1e-12);
 
-    printf("[PASS] test_va64_simd (FMLA, FADDP, FMAXV/FMINV, TBL1/2, FP64x2)\n");
+    /* 4. Integer NEON helpers (ADD/SUB/MUL/ABS/NEG INT_MIN-safe/CMGT/ZIP1/FCVTZS) */
+    Va64Vec128 ia = { .s32 = { INT32_MIN, -5, 0, 7 } };
+    Va64Vec128 ib = { .s32 = { 1, 2, 3, 4 } };
+    Va64Vec128 iabs = va64_simd_abs_s32(ia);
+    VA64_CHECK(iabs.s32[0] == INT32_MIN && iabs.s32[1] == 5 && iabs.s32[2] == 0 && iabs.s32[3] == 7);
+    Va64Vec128 ineg = va64_simd_neg_s32(ia);
+    VA64_CHECK(ineg.s32[0] == INT32_MIN && ineg.s32[1] == 5 && ineg.s32[3] == -7);
+    Va64Vec128 iadd = va64_simd_add_u32(ia, ib);
+    VA64_CHECK(iadd.s32[1] == -3 && iadd.s32[3] == 11);
+    Va64Vec128 icm = va64_simd_cmgt_s32(ia, ib);
+    VA64_CHECK(icm.u32[0] == 0u && icm.u32[3] == 0xFFFFFFFFu);
+
+    volatile float fnan = 0.0f / 0.0f;
+    Va64Vec128 fv = { .f32 = { fnan, 1e30f, -1e30f, -3.9f } };
+    Va64Vec128 cv = va64_simd_fcvtzs_f32(fv);
+    VA64_CHECK(cv.s32[0] == 0 && cv.s32[1] == INT32_MAX && cv.s32[2] == INT32_MIN && cv.s32[3] == -3);
+
+    printf("[PASS] test_va64_simd (FMLA, FADDP, FMAXV/FMINV, TBL1/2, FP64x2, NEON int/fcvt)\n");
     return 0;
 }

@@ -1,10 +1,10 @@
 prefix=@CMAKE_INSTALL_PREFIX@
 exec_prefix=${prefix}
-libdir=${exec_prefix}/lib
-includedir=${exec_prefix}/include
+libdir=${exec_prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
 
 Name: VitaA64
 Description: Clean-room MIT AArch64-to-ARMv7+NEON static recompilation runtime, segmented 64->32 pointer arena, and demand-paged PRX shard loader for PlayStation Vita
 Version: @PROJECT_VERSION@
-Libs: -L${libdir} -lVitaA64 -lm
+Libs: -L${libdir} -lVitaA64 @VITAA64_PC_LIBS@
 Cflags: -I${includedir}
