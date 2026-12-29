@@ -303,6 +303,12 @@ def main() -> int:
     _, addg_ok = va64_lift.lift_insn(0x1000, 0x91800000, 0x1000, 0x1010, {}, set())
     assert not addg_ok, "MTE ADDG (bit 23=1) must not decode as ADD (imm)!"
 
+    # Regression: rotated bitmask immediates (ORR W8, WZR, #32 = 0x321b03e8; 64-bit rotated masks)
+    assert va64_lift.decode_bitmask_imm(0, 0, 27, 0) == 0x20, "ORR W8, WZR, #32 must decode to 0x20"
+    assert va64_lift.decode_bitmask_imm(0, 0, 16, 7) == 0x00FF0000, "32-bit rotated byte mask failed"
+    assert va64_lift.decode_bitmask_imm(1, 1, 32, 0) == 0x100000000, "64-bit rotated bit32 mask failed"
+    assert va64_lift.decode_bitmask_imm(1, 0, 1, 0x3C) == 0xAAAAAAAAAAAAAAAA, "64-bit repeating 0xAA.. mask failed"
+
     # Verify va64_shard_plan computes max(va + size) for overlapping/nested symbols
     import va64_shard_plan  # noqa: E402
     plan = va64_shard_plan.plan_shards(

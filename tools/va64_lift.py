@@ -40,8 +40,9 @@ def decode_bitmask_imm(sf: int, N: int, immr: int, imms: int) -> Optional[int]:
     if s == levels:
         return None
     welem = (1 << (s + 1)) - 1
+    emask = (1 << esize) - 1
     if r:
-        welem = ((welem >> r) | (welem << (esize - r))) & levels
+        welem = ((welem >> r) | (welem << (esize - r))) & emask
     reg_bits = 64 if sf else 32
     res = 0
     for shift in range(0, reg_bits, esize):
